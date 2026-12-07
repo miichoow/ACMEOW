@@ -3,6 +3,31 @@ Changelog
 
 All notable changes to ACMEOW are documented here.
 
+Version 1.3.0
+-------------
+
+Features
+~~~~~~~~
+
+- **ACME Renewal Information** (:rfc:`9773`): ``RenewalInfo`` and
+  ``compute_cert_id()``. ``renew_if_needed()`` now follows the CA's suggested
+  window (``use_ari=True`` by default) and sends ``replaces`` on the new order.
+  The CA only accepts ``replaces`` from the account that issued the original
+  certificate, so use the same ``storage_path``.
+- **ACME profiles**: ``profile`` argument on ``create_order()``,
+  ``quick_issue()`` and ``renew_if_needed()``.
+- **ML-DSA certificate keys** (FIPS 204): ``KeyType.MLDSA44``, ``MLDSA65`` and
+  ``MLDSA87``. Needs ``cryptography>=51.0.1`` (``pip install "acmeow[pqc]"``).
+  No public CA issues ML-DSA certificates yet.
+
+Changed
+~~~~~~~
+
+- The default certificate key is now ``KeyType.EC384`` (was ``EC256``) in
+  ``quick_issue()``, ``issue_batch()``, ``renew_if_needed()`` and
+  ``finalize_order()``.
+- Docs note that CAs such as Let's Encrypt reject ``KeyType.RSA8192``.
+
 Version 1.2.0
 -------------
 
