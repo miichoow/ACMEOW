@@ -214,10 +214,14 @@ from acmeow import KeyType
 KeyType.RSA2048  # RSA 2048-bit (minimum recommended)
 KeyType.RSA3072  # RSA 3072-bit
 KeyType.RSA4096  # RSA 4096-bit
-KeyType.RSA8192  # RSA 8192-bit (slow)
+KeyType.RSA8192  # RSA 8192-bit (slow; rejected by Let's Encrypt)
 KeyType.EC256    # ECDSA P-256
 KeyType.EC384    # ECDSA P-384 (default, recommended)
 ```
+
+> **Note:** the CA decides which key types it accepts. Let's Encrypt only issues
+> RSA 2048-4096 and ECDSA P-256/P-384, so `KeyType.RSA8192` is rejected at
+> finalization. Check your CA's policy before using it.
 
 ## Configuration Options
 

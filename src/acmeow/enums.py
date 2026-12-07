@@ -79,7 +79,11 @@ class KeyType(StrEnum):
     """RSA with 4096-bit key (high security)."""
 
     RSA8192 = "rsa8192"
-    """RSA with 8192-bit key (maximum security, slow)."""
+    """RSA with 8192-bit key (slow).
+
+    Many CAs reject it: Let's Encrypt only issues RSA 2048-4096, so an order
+    with this key type fails at finalization. Prefer EC384 or RSA3072.
+    """
 
     EC256 = "ec256"
     """ECDSA with P-256 curve (equivalent to RSA 3072)."""
