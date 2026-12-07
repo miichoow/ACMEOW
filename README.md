@@ -217,7 +217,14 @@ KeyType.RSA4096  # RSA 4096-bit
 KeyType.RSA8192  # RSA 8192-bit (slow; rejected by Let's Encrypt)
 KeyType.EC256    # ECDSA P-256
 KeyType.EC384    # ECDSA P-384 (default, recommended)
+KeyType.MLDSA44  # ML-DSA-44, post-quantum (FIPS 204)
+KeyType.MLDSA65  # ML-DSA-65, post-quantum
+KeyType.MLDSA87  # ML-DSA-87, post-quantum
 ```
+
+ML-DSA key types need `cryptography>=51.0.1` (`pip install "acmeow[pqc]"`). No
+public CA issues ML-DSA certificates yet, so use them with a CA or private PKI
+that supports them. The CSR is signed with ML-DSA itself (no separate hash).
 
 > **Note:** the CA decides which key types it accepts. Let's Encrypt only issues
 > RSA 2048-4096 and ECDSA P-256/P-384, so `KeyType.RSA8192` is rejected at

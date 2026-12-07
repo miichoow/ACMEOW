@@ -91,6 +91,19 @@ class KeyType(StrEnum):
     EC384 = "ec384"
     """ECDSA with P-384 curve (equivalent to RSA 7680)."""
 
+    MLDSA44 = "mldsa44"
+    """ML-DSA-44 (FIPS 204, NIST security category 2). Post-quantum.
+
+    Needs ``cryptography>=51.0.1`` (``pip install acmeow[pqc]``). No public CA
+    issues ML-DSA certificates yet; use it with a CA that supports it.
+    """
+
+    MLDSA65 = "mldsa65"
+    """ML-DSA-65 (FIPS 204, NIST security category 3). Post-quantum."""
+
+    MLDSA87 = "mldsa87"
+    """ML-DSA-87 (FIPS 204, NIST security category 5). Post-quantum."""
+
     @classmethod
     def get_all(cls) -> list[KeyType]:
         """Return all supported key types.
@@ -117,6 +130,15 @@ class KeyType(StrEnum):
             List of EC KeyType enumeration values.
         """
         return [cls.EC256, cls.EC384]
+
+    @classmethod
+    def get_pqc_types(cls) -> list[KeyType]:
+        """Return all post-quantum (ML-DSA) key types.
+
+        Returns:
+            List of ML-DSA KeyType enumeration values.
+        """
+        return [cls.MLDSA44, cls.MLDSA65, cls.MLDSA87]
 
 
 class OrderStatus(StrEnum):

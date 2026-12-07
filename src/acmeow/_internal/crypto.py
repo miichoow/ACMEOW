@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -20,14 +20,48 @@ from acmeow.enums import KeyType
 from acmeow.exceptions import AcmeConfigurationError
 
 if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
     from acmeow.models.identifier import Identifier
+
+    CertKeyTypes = (
+        rsa.RSAPrivateKey
+        | ec.EllipticCurvePrivateKey
+        | mldsa.MLDSA44PrivateKey
+        | mldsa.MLDSA65PrivateKey
+        | mldsa.MLDSA87PrivateKey
+    )
+else:
+    # ML-DSA needs cryptography>=51, so it is not named at runtime.
+    CertKeyTypes = Any
 
 logger = logging.getLogger(__name__)
 
-# Type alias for keys that can be used for certificate generation
-CertKeyTypes = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey
 # Type alias for keys that can sign certificates/CSRs
 SigningKeyTypes = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey
+
+
+def _mldsa_module() -> Any:
+    """Import the ML-DSA module, which needs cryptography>=51.0.1."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+    except ImportError as e:
+        raise AcmeConfigurationError(
+            "ML-DSA key types need cryptography>=51.0.1 "
+            "(pip install 'acmeow[pqc]')"
+        ) from e
+    return mldsa
+
+
+def is_mldsa_key(key: object) -> bool:
+    """Whether ``key`` is an ML-DSA private key (False if unsupported)."""
+    try:
+        mldsa = _mldsa_module()
+    except AcmeConfigurationError:
+        return False
+    return isinstance(
+        key, (mldsa.MLDSA44PrivateKey, mldsa.MLDSA65PrivateKey, mldsa.MLDSA87PrivateKey)
+    )
 
 
 def generate_private_key(key_type: KeyType) -> CertKeyTypes:
@@ -37,7 +71,7 @@ def generate_private_key(key_type: KeyType) -> CertKeyTypes:
         key_type: The type and size of key to generate.
 
     Returns:
-        Generated private key (RSA or EC).
+        Generated private key (RSA, EC or ML-DSA).
 
     Raises:
         AcmeConfigurationError: If the key type is not supported.
@@ -55,6 +89,12 @@ def generate_private_key(key_type: KeyType) -> CertKeyTypes:
             return ec.generate_private_key(ec.SECP256R1())
         case KeyType.EC384:
             return ec.generate_private_key(ec.SECP384R1())
+        case KeyType.MLDSA44:
+            return _mldsa_module().MLDSA44PrivateKey.generate()  # type: ignore[no-any-return]
+        case KeyType.MLDSA65:
+            return _mldsa_module().MLDSA65PrivateKey.generate()  # type: ignore[no-any-return]
+        case KeyType.MLDSA87:
+            return _mldsa_module().MLDSA87PrivateKey.generate()  # type: ignore[no-any-return]
         case _:
             raise AcmeConfigurationError(f"Unsupported key type: {key_type}")
 
@@ -208,8 +248,9 @@ def create_csr(
             critical=False,
         )
 
-    # Sign and return DER encoding
-    csr = builder.sign(key, hashes.SHA256())
+    # Sign and return DER encoding. ML-DSA hashes internally: no hash algorithm.
+    algorithm = None if is_mldsa_key(key) else hashes.SHA256()
+    csr = builder.sign(key, algorithm)
     return csr.public_bytes(serialization.Encoding.DER)
 
 
