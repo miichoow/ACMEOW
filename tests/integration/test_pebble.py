@@ -93,3 +93,32 @@ def test_renewal_with_replaces(client: AcmeClient) -> None:
     assert client.order is not None
     assert client.order.replaces == compute_cert_id(cert_pem)
     assert renewed != cert_pem
+
+
+def test_renew_if_needed_follows_ari(client: AcmeClient, tmp_path: Path) -> None:
+    from acmeow import renew_if_needed
+
+    cert_path, key_path = tmp_path / "c.crt", tmp_path / "c.key"
+    cert_path.write_text(issue(client, "renew.example.com"))
+    key_path.write_text("old")
+    handler = CallbackHttpHandler(lambda *_: None, lambda *_: None)
+    common = dict(
+        email="test@example.com",
+        handler=handler,
+        challenge_type=ChallengeType.HTTP,
+        storage_path=tmp_path,
+        server_url=DIRECTORY,
+        verify_ssl=CA_BUNDLE,
+    )
+
+    # Expiry fallback alone would renew (threshold is huge); ARI says not yet.
+    renewed, _, _ = renew_if_needed(cert_path, key_path, days_before_expiry=100000, **common)
+    assert renewed is False
+
+    # force renews, replacing the old certificate.
+    old = cert_path.read_text()
+    renewed, new_cert, _ = renew_if_needed(cert_path, key_path, force=True, **common)
+    assert renewed is True
+    assert new_cert != old
+    assert cert_path.read_text() == new_cert
+    assert key_path.read_text() != "old"

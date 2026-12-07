@@ -267,3 +267,54 @@ class TestClientProfiles:
         client._save_order()
         saved = (temp_storage / "orders" / "current_order.json").read_text()
         assert '"profile": "tlsserver"' in saved
+
+
+class TestRenewIfNeededAri:
+    """renew_if_needed() follows ARI when the CA supports it."""
+
+    def _setup(self, tmp_path: Path, ari_due: bool | None, supports: bool = True):
+        from acmeow import convenience
+
+        cert_path = tmp_path / "c.crt"
+        key_path = tmp_path / "c.key"
+        cert_path.write_text(make_cert())  # 90 days left: expiry check says "not due"
+        client = MagicMock()
+        client.__enter__.return_value = client
+        client.supports_ari = supports
+        if ari_due is None:
+            client.get_renewal_info.side_effect = AcmeNetworkError("boom")
+        else:
+            client.get_renewal_info.return_value.should_renew.return_value = ari_due
+        return convenience, cert_path, key_path, client
+
+    def _run(self, convenience, cert_path, key_path, client, tmp_path):
+        with patch.object(convenience, "AcmeClient", return_value=client), \
+             patch.object(convenience, "quick_issue", return_value=("NEW", "KEY")) as issue:
+            result = convenience.renew_if_needed(
+                cert_path, key_path, "a@b.c", MagicMock(), storage_path=tmp_path
+            )
+        return result, issue
+
+    def test_ari_due_renews_and_replaces(self, tmp_path: Path) -> None:
+        args = self._setup(tmp_path, ari_due=True)
+        result, issue = self._run(*args, tmp_path)
+        assert result[0] is True
+        assert issue.call_args.kwargs["replaces"] is not None
+
+    def test_ari_not_due_skips_even_near_expiry_default(self, tmp_path: Path) -> None:
+        args = self._setup(tmp_path, ari_due=False)
+        result, issue = self._run(*args, tmp_path)
+        assert result == (False, None, None)
+        issue.assert_not_called()
+
+    def test_ari_error_falls_back_to_expiry(self, tmp_path: Path) -> None:
+        args = self._setup(tmp_path, ari_due=None)
+        result, issue = self._run(*args, tmp_path)
+        assert result == (False, None, None)  # 90 days left, not within 30
+        issue.assert_not_called()
+
+    def test_no_ari_support_falls_back_without_replaces(self, tmp_path: Path) -> None:
+        args = self._setup(tmp_path, ari_due=True, supports=False)
+        result, issue = self._run(*args, tmp_path)
+        assert result == (False, None, None)
+        args[3].get_renewal_info.assert_not_called()

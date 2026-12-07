@@ -163,6 +163,8 @@ def quick_issue(
     server_url: str = LETSENCRYPT_PRODUCTION,
     additional_domains: list[str] | None = None,
     parallel: bool = False,
+    profile: str | None = None,
+    replaces: str | bytes | x509.Certificate | None = None,
     **client_kwargs: Any,
 ) -> tuple[str, str]:
     """Issue a certificate in one call.
@@ -182,6 +184,8 @@ def quick_issue(
         server_url: ACME server URL. Default is Let's Encrypt production.
         additional_domains: Additional domain names for the certificate.
         parallel: Whether to complete challenges in parallel.
+        profile: Optional ACME certificate profile name.
+        replaces: Certificate (PEM or object) this order renews (ARI).
         **client_kwargs: Additional arguments for AcmeClient.
 
     Returns:
@@ -213,7 +217,7 @@ def quick_issue(
         client.create_account()
 
         # Create order
-        client.create_order(identifiers)
+        client.create_order(identifiers, profile=profile, replaces=replaces)
 
         # Complete challenges
         client.complete_challenges(
@@ -357,6 +361,40 @@ def issue_batch(
     return results
 
 
+def _check_ari(
+    cert_pem: str,
+    server_url: str,
+    email: str,
+    storage_path: Path | str,
+    client_kwargs: dict[str, Any],
+) -> tuple[bool | None, str | None]:
+    """Query ARI for a certificate.
+
+    Returns:
+        ``(due, replaces)``. ``due`` is None when the CA has no ARI or the
+        lookup failed. ``replaces`` is the PEM to pass as ``replaces=`` when
+        the CA supports ARI, else None.
+    """
+    try:
+        with AcmeClient(
+            server_url=server_url,
+            email=email,
+            storage_path=storage_path,
+            **client_kwargs,
+        ) as client:
+            if not client.supports_ari:
+                return None, None
+            try:
+                due = client.get_renewal_info(cert_pem).should_renew()
+            except Exception as e:
+                logger.warning("ARI lookup failed, using expiry check: %s", e)
+                return None, cert_pem
+            return due, cert_pem
+    except Exception as e:
+        logger.warning("Could not check ARI, using expiry check: %s", e)
+        return None, None
+
+
 def renew_if_needed(
     cert_path: Path | str,
     key_path: Path | str,
@@ -369,12 +407,17 @@ def renew_if_needed(
     server_url: str = LETSENCRYPT_PRODUCTION,
     force: bool = False,
     parallel: bool = False,
+    use_ari: bool = True,
+    profile: str | None = None,
     **client_kwargs: Any,
 ) -> tuple[bool, str | None, str | None]:
-    """Renew a certificate if it's expiring soon.
+    """Renew a certificate if it's due for renewal.
 
-    Checks the expiration date of an existing certificate and renews it
-    if it expires within the specified number of days.
+    When the CA supports ACME Renewal Information (RFC 9773) and ``use_ari``
+    is true, the CA's suggested window decides whether to renew, and the new
+    order is marked as replacing the old certificate. Otherwise, or if the
+    ARI lookup fails, the certificate is renewed when it expires within
+    ``days_before_expiry`` days.
 
     Args:
         cert_path: Path to the existing certificate PEM file.
@@ -382,12 +425,15 @@ def renew_if_needed(
         email: Account email address.
         handler: Challenge handler for completing challenges.
         days_before_expiry: Renew if expiring within this many days. Default 30.
+            Used when the CA does not support ARI (or ``use_ari`` is False).
         challenge_type: Type of challenge to use. Default DNS-01.
         key_type: Key type for the new certificate. Default EC256.
         storage_path: Directory for storing account/certificate data.
         server_url: ACME server URL. Default is Let's Encrypt production.
         force: Force renewal regardless of expiration. Default False.
         parallel: Whether to complete challenges in parallel.
+        use_ari: Follow the CA's ARI renewal window when available. Default True.
+        profile: Optional ACME certificate profile for the new certificate.
         **client_kwargs: Additional arguments for AcmeClient.
 
     Returns:
@@ -422,16 +468,26 @@ def renew_if_needed(
         info.days_until_expiry,
     )
 
-    # Check if renewal is needed
-    if not force and info.days_until_expiry > days_before_expiry:
-        logger.info("Certificate does not need renewal yet")
-        return False, None, None
+    if storage_path is None:
+        storage_path = cert_path.parent / ".acme"
+
+    # Ask the CA first (ARI); None means "no answer", fall back to expiry.
+    ari_due: bool | None = None
+    replaces: str | None = None
+    if use_ari:
+        ari_due, replaces = _check_ari(
+            cert_pem, server_url, email, storage_path, client_kwargs
+        )
+
+    if not force:
+        due = ari_due if ari_due is not None else info.days_until_expiry <= days_before_expiry
+        if not due:
+            logger.info("Certificate does not need renewal yet")
+            return False, None, None
 
     logger.info("Renewing certificate for %s", info.subject)
 
     # Issue new certificate
-    if storage_path is None:
-        storage_path = cert_path.parent / ".acme"
 
     new_cert, new_key = quick_issue(
         domain=info.domains[0] if info.domains else info.subject,
@@ -443,6 +499,8 @@ def renew_if_needed(
         server_url=server_url,
         additional_domains=info.domains[1:] if len(info.domains) > 1 else None,
         parallel=parallel,
+        profile=profile,
+        replaces=replaces,
         **client_kwargs,
     )
 
