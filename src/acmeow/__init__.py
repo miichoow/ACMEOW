@@ -49,6 +49,7 @@ from acmeow._internal.rate_limiter import (
     RateLimitMetrics,
     SmartRateLimiter,
 )
+from acmeow.ari import RenewalInfo, compute_cert_id
 from acmeow.client import AcmeClient
 from acmeow.convenience import (
     BatchResult,
@@ -192,6 +193,9 @@ __all__ = [
     # Order Management
     "OrderManager",
     "OrderInfo",
+    # Renewal Information (ARI, RFC 9773)
+    "RenewalInfo",
+    "compute_cert_id",
     # Convenience Methods
     "quick_issue",
     "issue_batch",

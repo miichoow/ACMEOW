@@ -33,6 +33,8 @@ class Order:
         certificate_url: URL for downloading the certificate (when ready).
         authorizations: List of authorizations for this order.
         error: Error details if the order failed.
+        profile: Certificate profile the order was created with, if any.
+        replaces: ARI certificate ID of the certificate this order replaces.
     """
 
     status: OrderStatus
@@ -43,6 +45,8 @@ class Order:
     certificate_url: str | None = None
     authorizations: list[Authorization] = field(default_factory=list)
     error: dict[str, str] | None = None
+    profile: str | None = None
+    replaces: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], url: str) -> Order:
@@ -68,6 +72,8 @@ class Order:
             expires=data.get("expires"),
             certificate_url=data.get("certificate"),
             error=data.get("error"),
+            profile=data.get("profile"),
+            replaces=data.get("replaces"),
         )
 
     def update_from_dict(self, data: dict[str, Any]) -> None:

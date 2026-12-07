@@ -19,6 +19,8 @@ A production-grade Python library for automated SSL/TLS certificate management u
   - Certificate ordering, issuance, and revocation
   - DNS-01, HTTP-01, and TLS-ALPN-01 challenge validation, plus draft DNS-PERSIST-01
   - External CSR support for bring-your-own key workflows
+  - ACME Renewal Information (ARI, RFC 9773) with `replaces` linking
+  - Certificate profiles (draft-ietf-acme-profiles)
 - **Multiple Challenge Types**: Supports DNS-01, HTTP-01, and TLS-ALPN-01 challenges, plus the draft DNS-PERSIST-01 persistent method
 - **Flexible Challenge Handlers**: Built-in handlers and callback-based custom handlers
 - **Automatic Retry with Backoff**: Configurable retry logic for transient failures
@@ -316,6 +318,45 @@ order = client.load_order()
 if order:
     print(f"Resumed order: {order.url} (status: {order.status})")
 ```
+
+### Certificate Profiles
+
+Some CAs offer several certificate profiles (draft-ietf-acme-profiles). Let's Encrypt,
+for example, offers `classic`, `tlsserver` and `shortlived`:
+
+```python
+print(client.profiles)  # {"classic": "...", "tlsserver": "...", "shortlived": "..."}
+
+order = client.create_order([Identifier.dns("example.com")], profile="tlsserver")
+```
+
+An unknown profile, or a profile on a server that advertises none, raises
+`AcmeConfigurationError`. Omit `profile` to get the server's default.
+
+### Renewal Information (ARI)
+
+ACME Renewal Information (RFC 9773) lets the CA say when a certificate should be
+renewed. Let's Encrypt recommends checking it at least twice a day per certificate.
+
+```python
+if client.supports_ari:
+    info = client.get_renewal_info(cert_pem)  # PEM, full chain, or x509.Certificate
+    print(info.window_start, info.window_end, info.renewal_time)
+
+    if info.should_renew():
+        # Link the new order to the old certificate with `replaces`
+        order = client.create_order(
+            [Identifier.dns("example.com")],
+            replaces=cert_pem,  # or the ARI cert ID: compute_cert_id(cert_pem)
+        )
+        ...
+
+    # Wait info.retry_after seconds (if set) before checking again
+```
+
+`renewal_time` is picked at random inside the CA's suggested window, so a fleet of
+clients doesn't renew all at once. If the server doesn't support ARI, `replaces` is
+skipped with a warning and `get_renewal_info()` raises `AcmeConfigurationError`.
 
 ### Preferred Certificate Chain
 

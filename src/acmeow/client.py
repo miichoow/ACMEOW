@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from acmeow._internal.crypto import (
@@ -28,6 +30,7 @@ from acmeow._internal.crypto import (
 from acmeow._internal.dns import DnsConfig, DnsVerifier
 from acmeow._internal.encoding import base64url_encode, base64url_encode_json
 from acmeow._internal.http import AcmeHttpClient, RetryConfig
+from acmeow.ari import RenewalInfo, compute_cert_id
 from acmeow.enums import (
     AuthorizationStatus,
     ChallengeType,
@@ -60,6 +63,9 @@ from acmeow.models.identifier import Identifier
 from acmeow.models.order import Order
 
 logger = logging.getLogger(__name__)
+
+# ARI certificate ID: base64url(AKI keyIdentifier) "." base64url(serial)
+_CERT_ID_RE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 
 
 @dataclass
@@ -350,16 +356,106 @@ class AcmeClient:
             "signature": signature_b64,
         }
 
+    @property
+    def profiles(self) -> dict[str, str]:
+        """Certificate profiles advertised by the server.
+
+        Maps profile name to a human-readable description, from the
+        directory's ``meta.profiles`` (draft-ietf-acme-profiles). Empty if
+        the server does not support profiles.
+        """
+        meta = self._directory.get("meta") or {}
+        profiles = meta.get("profiles") or {}
+        return dict(profiles) if isinstance(profiles, dict) else {}
+
+    @property
+    def supports_ari(self) -> bool:
+        """Whether the server supports ACME Renewal Information (RFC 9773)."""
+        return bool(self._directory.get("renewalInfo"))
+
+    def get_renewal_info(self, cert: str | bytes | x509.Certificate) -> RenewalInfo:
+        """Fetch ACME Renewal Information for a certificate (RFC 9773).
+
+        Let's Encrypt recommends polling this at least twice a day per
+        certificate and renewing once ``RenewalInfo.should_renew()`` is True.
+        Honour ``RenewalInfo.retry_after`` when scheduling the next poll.
+
+        Args:
+            cert: Certificate PEM (a full chain is fine; the leaf is used) or
+                a loaded ``x509.Certificate``.
+
+        Returns:
+            The renewal information.
+
+        Raises:
+            AcmeConfigurationError: If the server does not support ARI.
+            AcmeCertificateError: If the certificate cannot be identified.
+            AcmeServerError: If the server returns an error.
+            AcmeNetworkError: If the response is malformed.
+        """
+        base_url = self._directory.get("renewalInfo")
+        if not base_url:
+            raise AcmeConfigurationError("Server does not support ACME Renewal Information (ARI)")
+
+        cert_id = compute_cert_id(cert)
+        response = self._http.get(f"{base_url.rstrip('/')}/{cert_id}")
+        if response.status_code >= 400:
+            self._http._handle_error_response(response)
+
+        try:
+            data = response.json()
+        except ValueError as e:
+            raise AcmeNetworkError(f"Invalid renewal info response: {e}", e) from e
+
+        retry_after: float | None = None
+        header = response.headers.get("Retry-After")
+        if header is not None:
+            try:
+                retry_after = float(header)
+            except ValueError:
+                retry_after = None
+
+        info = RenewalInfo.from_dict(data, cert_id, retry_after)
+        logger.info(
+            "Renewal window for %s: %s -> %s",
+            cert_id,
+            info.window_start.isoformat(),
+            info.window_end.isoformat(),
+        )
+        if info.explanation_url:
+            logger.warning("CA explanation for renewal window: %s", info.explanation_url)
+        return info
+
+    def should_renew(self, cert: str | bytes | x509.Certificate) -> bool:
+        """Check via ARI whether a certificate should be renewed now.
+
+        Shortcut for ``get_renewal_info(cert).should_renew()``.
+
+        Raises:
+            AcmeConfigurationError: If the server does not support ARI.
+        """
+        return self.get_renewal_info(cert).should_renew()
+
     def create_order(
         self,
         identifiers: list[Identifier],
         save: bool = True,
+        profile: str | None = None,
+        replaces: str | bytes | x509.Certificate | None = None,
     ) -> Order:
         """Create a new certificate order.
 
         Args:
             identifiers: List of identifiers (domains/IPs) for the certificate.
             save: Whether to save order state for recovery. Default True.
+            profile: Certificate profile to request (see ``profiles``), e.g.
+                ``"tlsserver"`` or ``"shortlived"`` on Let's Encrypt. Default
+                None uses the server's default profile.
+            replaces: The certificate this order renews, as an ARI certificate
+                ID, a certificate PEM, or an ``x509.Certificate``. Sent as the
+                RFC 9773 ``replaces`` field so the CA can link the renewal
+                (Let's Encrypt exempts such orders from some rate limits).
+                Ignored with a warning if the server does not support ARI.
 
         Returns:
             The Order object.
@@ -367,6 +463,8 @@ class AcmeClient:
         Raises:
             AcmeOrderError: If order creation fails.
             AcmeAuthenticationError: If not authenticated.
+            AcmeConfigurationError: If the profile is not supported by the
+                server, or ``replaces`` is not a valid certificate.
         """
         if not self._account or not self._account.is_valid:
             raise AcmeAuthenticationError("Account not created or invalid")
@@ -378,9 +476,27 @@ class AcmeClient:
         if not new_order_url:
             raise AcmeNetworkError("Directory missing newOrder URL")
 
-        payload = {
+        payload: dict[str, Any] = {
             "identifiers": [i.to_dict() for i in identifiers],
         }
+
+        if profile is not None:
+            available = self.profiles
+            if not available:
+                raise AcmeConfigurationError(
+                    f"Server does not advertise certificate profiles; cannot request '{profile}'"
+                )
+            if profile not in available:
+                raise AcmeConfigurationError(
+                    f"Unknown profile '{profile}'. Available: {', '.join(sorted(available))}"
+                )
+            payload["profile"] = profile
+
+        if replaces is not None:
+            if not self.supports_ari:
+                logger.warning("Server does not support ARI; not sending 'replaces'")
+            else:
+                payload["replaces"] = self._resolve_cert_id(replaces)
 
         logger.info("Creating order for: %s", [i.value for i in identifiers])
         response = self._http.post(
@@ -408,6 +524,19 @@ class AcmeClient:
 
         logger.info("Order created: %s (status: %s)", order_url, self._order.status)
         return self._order
+
+    @staticmethod
+    def _resolve_cert_id(cert: str | bytes | x509.Certificate) -> str:
+        """Turn a certificate (or an existing ARI cert ID) into an ARI cert ID."""
+        if isinstance(cert, str) and "-----BEGIN" not in cert:
+            cert_id = cert.strip()
+            if not _CERT_ID_RE.fullmatch(cert_id):
+                raise AcmeConfigurationError(f"Invalid ARI certificate ID: {cert!r}")
+            return cert_id
+        try:
+            return compute_cert_id(cert)
+        except AcmeCertificateError as e:
+            raise AcmeConfigurationError(f"Cannot use certificate for 'replaces': {e}") from e
 
     def load_order(self) -> Order | None:
         """Load a previously saved order.
@@ -440,6 +569,8 @@ class AcmeClient:
             "finalize_url": self._order.finalize_url,
             "expires": self._order.expires,
             "certificate_url": self._order.certificate_url,
+            "profile": self._order.profile,
+            "replaces": self._order.replaces,
         }
 
         order_path.write_text(json.dumps(order_data, indent=2))
@@ -471,6 +602,8 @@ class AcmeClient:
                 finalize_url=order_data["finalize_url"],
                 expires=order_data.get("expires"),
                 certificate_url=order_data.get("certificate_url"),
+                profile=order_data.get("profile"),
+                replaces=order_data.get("replaces"),
             )
 
             # Refresh from server to get current status

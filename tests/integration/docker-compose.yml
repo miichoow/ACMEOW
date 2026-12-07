@@ -1,0 +1,14 @@
+# Pebble, Let's Encrypt's ACME test server, for the integration tests.
+#   docker compose -f tests/integration/docker-compose.yml up -d
+#   pytest -m integration
+services:
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:latest
+    command: -config test/config/pebble-config.json
+    ports:
+      - "14000:14000"   # ACME directory: https://localhost:14000/dir
+      - "15000:15000"   # management API
+    environment:
+      PEBBLE_VA_NOSLEEP: "1"        # no random validation delay
+      PEBBLE_VA_ALWAYS_VALID: "1"   # skip real challenge validation
+      PEBBLE_WFE_NONCEREJECT: "0"   # don't randomly reject nonces

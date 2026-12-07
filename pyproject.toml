@@ -87,3 +87,6 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+markers = [
+    "integration: needs a running Pebble ACME server (docker compose -f tests/integration/docker-compose.yml up -d)",
+]
