@@ -215,8 +215,8 @@ KeyType.RSA2048  # RSA 2048-bit (minimum recommended)
 KeyType.RSA3072  # RSA 3072-bit
 KeyType.RSA4096  # RSA 4096-bit
 KeyType.RSA8192  # RSA 8192-bit (slow)
-KeyType.EC256    # ECDSA P-256 (recommended)
-KeyType.EC384    # ECDSA P-384
+KeyType.EC256    # ECDSA P-256
+KeyType.EC384    # ECDSA P-384 (default, recommended)
 ```
 
 ## Configuration Options

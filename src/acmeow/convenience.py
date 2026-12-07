@@ -158,7 +158,7 @@ def quick_issue(
     email: str,
     handler: ChallengeHandler,
     challenge_type: ChallengeType = ChallengeType.DNS,
-    key_type: KeyType = KeyType.EC256,
+    key_type: KeyType = KeyType.EC384,
     storage_path: Path | str | None = None,
     server_url: str = LETSENCRYPT_PRODUCTION,
     additional_domains: list[str] | None = None,
@@ -178,7 +178,7 @@ def quick_issue(
         email: Account email address.
         handler: Challenge handler for completing challenges.
         challenge_type: Type of challenge to use. Default DNS-01.
-        key_type: Key type for the certificate. Default EC256.
+        key_type: Key type for the certificate. Default EC384.
         storage_path: Directory for storing account/certificate data.
             Default is ".acme" in current directory.
         server_url: ACME server URL. Default is Let's Encrypt production.
@@ -261,7 +261,7 @@ def issue_batch(
     email: str,
     handler: ChallengeHandler,
     challenge_type: ChallengeType = ChallengeType.DNS,
-    key_type: KeyType = KeyType.EC256,
+    key_type: KeyType = KeyType.EC384,
     storage_path: Path | str | None = None,
     server_url: str = LETSENCRYPT_PRODUCTION,
     stop_on_error: bool = False,
@@ -279,7 +279,7 @@ def issue_batch(
         email: Account email address.
         handler: Challenge handler for completing challenges.
         challenge_type: Type of challenge to use. Default DNS-01.
-        key_type: Key type for certificates. Default EC256.
+        key_type: Key type for certificates. Default EC384.
         storage_path: Directory for storing account/certificate data.
         server_url: ACME server URL. Default is Let's Encrypt production.
         stop_on_error: Whether to stop on first error. Default False.
@@ -402,7 +402,7 @@ def renew_if_needed(
     handler: ChallengeHandler,
     days_before_expiry: int = 30,
     challenge_type: ChallengeType = ChallengeType.DNS,
-    key_type: KeyType = KeyType.EC256,
+    key_type: KeyType = KeyType.EC384,
     storage_path: Path | str | None = None,
     server_url: str = LETSENCRYPT_PRODUCTION,
     force: bool = False,
@@ -427,7 +427,7 @@ def renew_if_needed(
         days_before_expiry: Renew if expiring within this many days. Default 30.
             Used when the CA does not support ARI (or ``use_ari`` is False).
         challenge_type: Type of challenge to use. Default DNS-01.
-        key_type: Key type for the new certificate. Default EC256.
+        key_type: Key type for the new certificate. Default EC384.
         storage_path: Directory for storing account/certificate data.
         server_url: ACME server URL. Default is Let's Encrypt production.
         force: Force renewal regardless of expiration. Default False.

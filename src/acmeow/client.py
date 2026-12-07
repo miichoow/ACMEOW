@@ -1212,7 +1212,7 @@ class AcmeClient:
 
     def finalize_order(
         self,
-        key_type: KeyType = KeyType.EC256,
+        key_type: KeyType = KeyType.EC384,
         common_name: str | None = None,
         csr: bytes | str | None = None,
     ) -> None:
@@ -1223,7 +1223,7 @@ class AcmeClient:
         is responsible for managing the corresponding private key.
 
         Args:
-            key_type: Key type for the certificate. Default EC256.
+            key_type: Key type for the certificate. Default EC384.
                 Ignored when ``csr`` is provided.
             common_name: Common name override (defaults to first identifier).
                 Ignored when ``csr`` is provided.
