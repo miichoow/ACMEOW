@@ -3,6 +3,18 @@ Changelog
 
 All notable changes to ACMEOW are documented here.
 
+Unreleased
+----------
+
+Fixed
+~~~~~
+
+- Challenge types the library does not implement (for example ``dns-account-01``)
+  were treated as ``dns-01``, so ``Authorization.get_challenge(ChallengeType.DNS)``
+  could return the wrong challenge when the CA listed it first. They are now
+  ``ChallengeType.UNKNOWN`` (the server's name is kept in ``Challenge.raw_type``)
+  and are never selected for another type.
+
 Version 1.3.0
 -------------
 

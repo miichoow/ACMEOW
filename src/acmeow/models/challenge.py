@@ -31,6 +31,9 @@ class Challenge:
             must appear in the ``accounturi`` parameter of the TXT record.
         issuer_domain_names: DNS-PERSIST-01 only. Issuer Domain Names the CA
             will accept; the client picks one for the record's issue-value.
+        raw_type: The challenge type exactly as the server sent it. For a type
+            this library does not implement, ``type`` is
+            :attr:`ChallengeType.UNKNOWN` and this tells which one it was.
     """
 
     type: ChallengeType
@@ -41,6 +44,7 @@ class Challenge:
     error: dict[str, str] | None = None
     accounturi: str | None = None
     issuer_domain_names: tuple[str, ...] = ()
+    raw_type: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Challenge:
@@ -63,8 +67,9 @@ class Challenge:
         elif challenge_type == "dns-persist-01":
             ctype = ChallengeType.DNS_PERSIST
         else:
-            # Default to DNS for unknown types
-            ctype = ChallengeType.DNS
+            # Never guess: a type we do not implement (e.g. dns-account-01) must
+            # not be mistaken for dns-01 and answered with the wrong record.
+            ctype = ChallengeType.UNKNOWN
 
         # DNS-PERSIST-01 challenges carry no token; every other type does.
         return cls(
@@ -76,6 +81,7 @@ class Challenge:
             error=data.get("error"),
             accounturi=data.get("accounturi"),
             issuer_domain_names=tuple(data.get("issuer-domain-names", ())),
+            raw_type=challenge_type,
         )
 
     @property

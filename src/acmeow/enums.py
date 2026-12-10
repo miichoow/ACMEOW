@@ -46,6 +46,13 @@ class ChallengeType(StrEnum):
     still change. Offered by Let's Encrypt staging as of July 2026.
     """
 
+    UNKNOWN = "unknown"
+    """A challenge type this library does not implement (e.g. ``dns-account-01``).
+
+    Such challenges are kept (see ``Challenge.raw_type``) but never selected by
+    :meth:`Authorization.get_challenge` for another type.
+    """
+
 
 class IdentifierType(StrEnum):
     """ACME identifier types.

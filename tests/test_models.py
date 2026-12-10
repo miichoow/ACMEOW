@@ -117,8 +117,16 @@ class TestChallenge:
             "token": "def456",
         }
         challenge = Challenge.from_dict(data)
-        # Unknown types default to DNS
+        # Unknown types are never mistaken for dns-01
+        assert challenge.type == ChallengeType.UNKNOWN
+        assert challenge.raw_type == "unknown-01"
+
+    def test_known_types_keep_their_raw_type(self):
+        challenge = Challenge.from_dict(
+            {"type": "dns-01", "status": "pending", "url": "https://acme.test/c", "token": "t"}
+        )
         assert challenge.type == ChallengeType.DNS
+        assert challenge.raw_type == "dns-01"
 
     def test_from_dict_with_error(self):
         """Test challenge with error data."""
@@ -342,6 +350,36 @@ class TestAuthorization:
         assert auth.status == AuthorizationStatus.PENDING
         assert auth.identifier.value == "example.com"
         assert len(auth.challenges) == 2
+
+    def test_unknown_challenge_is_not_selected_as_dns(self):
+        """dns-account-01 listed before dns-01 must not shadow the real dns-01 challenge."""
+        data = {
+            "status": "pending",
+            "identifier": {"type": "dns", "value": "example.com"},
+            "challenges": [
+                {"type": "dns-account-01", "status": "pending", "url": "https://acme.test/c/0", "token": "acct"},
+                {"type": "dns-01", "status": "pending", "url": "https://acme.test/c/1", "token": "dns-token"},
+            ],
+        }
+        auth = Authorization.from_dict(data, "https://acme.test/authz/1")
+        challenge = auth.get_challenge(ChallengeType.DNS)
+        assert challenge is not None
+        assert challenge.token == "dns-token"
+        assert auth.get_dns_challenge() is challenge
+        unknown = auth.get_challenge(ChallengeType.UNKNOWN)
+        assert unknown is not None and unknown.raw_type == "dns-account-01"
+
+    def test_only_unknown_challenges_means_no_dns_challenge(self):
+        data = {
+            "status": "pending",
+            "identifier": {"type": "dns", "value": "example.com"},
+            "challenges": [
+                {"type": "dns-account-01", "status": "pending", "url": "https://acme.test/c/0", "token": "acct"},
+            ],
+        }
+        auth = Authorization.from_dict(data, "https://acme.test/authz/1")
+        assert auth.get_challenge(ChallengeType.DNS) is None
+        assert auth.get_dns_challenge() is None
 
     def test_get_challenge_by_type_dns(self):
         """Test getting DNS challenge."""
