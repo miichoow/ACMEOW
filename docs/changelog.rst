@@ -3,8 +3,8 @@ Changelog
 
 All notable changes to ACMEOW are documented here.
 
-Unreleased
-----------
+Version 1.3.1
+-------------
 
 Fixed
 ~~~~~
