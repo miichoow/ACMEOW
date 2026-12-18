@@ -222,7 +222,8 @@ KeyType.MLDSA65  # ML-DSA-65, post-quantum
 KeyType.MLDSA87  # ML-DSA-87, post-quantum
 ```
 
-ML-DSA key types need `cryptography>=51.0.1` (`pip install "acmeow[pqc]"`). No
+ML-DSA key types are included: acmeow requires `cryptography>=51.0.1` (the
+`pqc` extra is kept for compatibility). No
 public CA issues ML-DSA certificates yet, so use them with a CA or private PKI
 that supports them. The CSR is signed with ML-DSA itself (no separate hash).
 

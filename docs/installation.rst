@@ -5,7 +5,7 @@ Requirements
 ------------
 
 - Python 3.10 or later
-- ``cryptography`` >= 41.0.0
+- ``cryptography`` >= 51.0.1
 - ``requests`` >= 2.31.0
 
 Installing from PyPI
