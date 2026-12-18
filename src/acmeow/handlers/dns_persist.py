@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import logging
 import re
 from abc import ABC, abstractmethod
@@ -30,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 PERSIST_LABEL = "_validation-persist"
 """DNS label prepended to the domain to form the Validation Domain Name."""
+
+IP_PERSIST_LABEL = "_ip-validation-persist"
+"""Label prepended to a Reverse Zone Domain Name for an ``ip`` identifier (draft section 7.1)."""
 
 ACCOUNT_DIGEST_ALGORITHM = "sha-256"
 """Hash Name String (RFC 6920) every client and CA must support."""
@@ -147,6 +151,37 @@ def validation_domain_name(domain: str) -> str:
     """
     base = domain[2:] if domain.startswith("*.") else domain
     return f"{PERSIST_LABEL}.{base}"
+
+
+def reverse_zone_domain_name(address: str) -> str:
+    """Build the normalized Reverse Zone Domain Name of an IP address.
+
+    Draft section 7.1: reversed decimal octets under ``in-addr.arpa`` for IPv4,
+    32 reversed lowercase nibbles under ``ip6.arpa`` for IPv6, in lowercase
+    ASCII with no trailing dot. This name is both where the record lives and
+    the ``domain_name`` hashed into the accountdigest (draft section 12.2).
+
+    Example:
+        >>> reverse_zone_domain_name("192.0.2.1")
+        '1.2.0.192.in-addr.arpa'
+
+    Raises:
+        DnsPersistError: If ``address`` is not an IP address.
+    """
+    try:
+        return ipaddress.ip_address(address).reverse_pointer.lower()
+    except ValueError:
+        raise DnsPersistError(f"Invalid IP address: {address!r}") from None
+
+
+def ip_validation_domain_name(address: str) -> str:
+    """Build the Validation Domain Name for an ``ip`` identifier (draft section 7.1).
+
+    Example:
+        >>> ip_validation_domain_name("192.0.2.1")
+        '_ip-validation-persist.1.2.0.192.in-addr.arpa'
+    """
+    return f"{IP_PERSIST_LABEL}.{reverse_zone_domain_name(address)}"
 
 
 def _digest_domain_name(domain: str) -> str:

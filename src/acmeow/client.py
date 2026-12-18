@@ -40,6 +40,7 @@ from acmeow.ari import RenewalInfo, compute_cert_id, is_certificate_expired
 from acmeow.enums import (
     AuthorizationStatus,
     ChallengeType,
+    IdentifierType,
     KeyType,
     OrderStatus,
     RevocationReason,
@@ -61,6 +62,8 @@ from acmeow.handlers.dns_persist import (
     DnsPersistHandler,
     build_record_value,
     compute_account_digest,
+    ip_validation_domain_name,
+    reverse_zone_domain_name,
     select_issuer_domain_name,
     validation_domain_name,
 )
@@ -832,7 +835,9 @@ class AcmeClient:
 
         Publishes a persistent TXT record at ``_validation-persist.<domain>``
         for each pending authorization, notifies the ACME server, and waits
-        for validation.
+        for validation. An ``ip`` identifier is validated through
+        ``_ip-validation-persist.<reverse zone name>`` (draft section 7.1); the
+        handler then receives the reverse zone name as its ``domain``.
 
         This is a separate method from :meth:`complete_challenges` because
         DNS-PERSIST-01 uses neither a token nor a key authorization, and its
@@ -908,17 +913,26 @@ class AcmeClient:
                     challenge.issuer_domain_names, preferred_issuer
                 )
 
-                # RFC 8555 section 7.1.4: a wildcard authorization carries the
-                # base domain as its identifier and sets the wildcard flag, so
-                # the "*." prefix is already gone. The prefix check is a
-                # fallback for servers that leave it in place.
-                is_wildcard = auth.wildcard or auth.domain.startswith("*.")
-                record_name = validation_domain_name(auth.domain)
+                if auth.identifier.type is IdentifierType.IP:
+                    # Draft section 7.1: an ip identifier is validated through
+                    # _ip-validation-persist.<reverse zone name>, and that
+                    # reverse name is the domain hashed into the accountdigest.
+                    is_wildcard = False
+                    record_name = ip_validation_domain_name(auth.domain)
+                    record_domain = reverse_zone_domain_name(auth.domain)
+                else:
+                    # RFC 8555 section 7.1.4: a wildcard authorization carries
+                    # the base domain as its identifier and sets the wildcard
+                    # flag, so the "*." prefix is already gone. The prefix check
+                    # is a fallback for servers that leave it in place.
+                    is_wildcard = auth.wildcard or auth.domain.startswith("*.")
+                    record_name = validation_domain_name(auth.domain)
+                    record_domain = auth.domain.removeprefix("*.")
 
                 plan = plans.get(record_name)
                 if plan is None:
                     plans[record_name] = _PersistPlan(
-                        domain=auth.domain.removeprefix("*."),
+                        domain=record_domain,
                         issuer=issuer,
                         wildcard=is_wildcard,
                     )

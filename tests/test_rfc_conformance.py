@@ -1436,3 +1436,81 @@ class TestPersistRecordsOfOtherIssuers:
         handler.setup("example.org", self.NAME, "ca.example; accountdigest=sha-256/NEW")
         deleted = [c.args[1].id for c in provider.delete_record.call_args_list]
         assert deleted == ["2"]
+
+
+# --------------------------------------------------------------------------
+# draft-ietf-acme-dns-persist-04 section 7: ip identifiers use the reverse zone
+# --------------------------------------------------------------------------
+
+
+class TestPersistIpIdentifier:
+    THUMB = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
+    ACCOUNT = "https://ca.example/acct/123"
+
+    @pytest.mark.parametrize(
+        ("address", "record_name", "digest"),
+        [
+            (
+                "192.0.2.1",
+                "_ip-validation-persist.1.2.0.192.in-addr.arpa",
+                "CnwSwHOHJbE-X_FSkydPTw6dGMovluSdRsY3_tmA-0E",
+            ),
+            (
+                "2001:db8::1",
+                "_ip-validation-persist." + "1." + "0." * 23 + "8.b.d.0.1.0.0.2.ip6.arpa",
+                "9RLd7iwi0v30KV01dsPwGvSBucGEYgsJhDNCxk8Nb9g",
+            ),
+        ],
+    )
+    def test_ip_record_matches_draft_examples(
+        self, tmp_path: Path, address: str, record_name: str, digest: str
+    ) -> None:
+        """Draft s7.1 and s7.3: record name and digest come from the reverse zone name."""
+        from acmeow.enums import OrderStatus
+        from acmeow.handlers.dns_persist import CallbackDnsPersistHandler
+        from acmeow.models.authorization import Authorization
+        from acmeow.models.identifier import Identifier
+        from acmeow.models.order import Order
+
+        with patch.object(AcmeClient, "_fetch_directory"):
+            client = AcmeClient("https://acme.test/dir", None, tmp_path)
+        client._account = MagicMock(uri=self.ACCOUNT, thumbprint=self.THUMB)
+        auth = Authorization.from_dict(
+            {
+                "identifier": {"type": "ip", "value": address},
+                "status": "pending",
+                "challenges": [
+                    {
+                        "type": "dns-persist-01",
+                        "url": "https://acme.test/chall/1",
+                        "status": "pending",
+                        "issuerDomainNames": ["authority.example"],
+                    }
+                ],
+            },
+            "https://acme.test/authz/1",
+        )
+        client._order = Order(
+            OrderStatus.PENDING,
+            "https://acme.test/order/1",
+            (Identifier.ip(address),),
+            "https://acme.test/finalize",
+            authorizations=[auth],
+        )
+        client._respond_to_challenge = MagicMock()  # type: ignore[method-assign]
+        client._poll_authorizations = MagicMock()  # type: ignore[method-assign]
+        client._save_order = MagicMock()  # type: ignore[method-assign]
+
+        published: list[tuple[str, str, str]] = []
+        handler = CallbackDnsPersistHandler(
+            lambda d, n, v: published.append((d, n, v)), propagation_delay=0
+        )
+        client.complete_dns_persist_challenges(handler, verify_dns=False)
+
+        assert published == [
+            (
+                record_name.removeprefix("_ip-validation-persist."),
+                record_name,
+                f"authority.example; accountdigest=sha-256/{digest}",
+            )
+        ]
