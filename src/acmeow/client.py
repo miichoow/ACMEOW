@@ -1281,6 +1281,9 @@ class AcmeClient:
         Raises:
             AcmeOrderError: If finalization fails or the order does not
                 transition to ``ready`` within ``order_ready_timeout`` seconds.
+                The CSR is only sent once the order is ``ready`` (RFC 8555
+                section 7.4); an order that is already ``processing`` or
+                ``valid`` is polled until its certificate is available.
             AcmeConfigurationError: If the provided CSR cannot be parsed.
 
         Note:
@@ -1293,16 +1296,21 @@ class AcmeClient:
         if not self._account:
             raise AcmeAuthenticationError("Account not created")
 
-        # Wait for order to become ready — the server may take a moment to
-        # transition from pending to ready after authorizations are validated.
-        # Some CAs never transition to "ready" and keep the order in "pending"
-        # even when all authorizations are valid; proceed anyway and let the
-        # server reject the CSR if it is not actually ready.
+        # RFC 8555 section 7.4: finalizing an order that is not "ready" is an
+        # error (orderNotReady), so wait for the server to move the order from
+        # "pending" to "ready" after its authorizations are validated.
         _ready_attempts = max(1, self._order_ready_timeout // 2)
         for attempt in range(_ready_attempts):
             retry_after = self._refresh_order()
-            if self._order.is_ready or self._order.is_pending:
+            if self._order.is_ready:
                 break
+            if self._order.is_finalized:
+                # Already finalized, e.g. an order resumed after an interruption:
+                # sending the CSR again would fail, so wait for the certificate.
+                logger.info("Order already finalized (status: %s)", self._order.status)
+                self._poll_order()
+                self._save_order()
+                return
             if self._order.is_invalid:
                 raise AcmeOrderError(
                     f"Order failed before finalization (status: {self._order.status})"
@@ -1313,7 +1321,8 @@ class AcmeClient:
                 _ready_attempts,
                 self._order.status,
             )
-            time.sleep(_poll_delay(2, retry_after))
+            if attempt + 1 < _ready_attempts:
+                time.sleep(_poll_delay(2, retry_after))
         else:
             raise AcmeOrderError(
                 f"Order not ready for finalization after retries (status: {self._order.status})"

@@ -17,7 +17,7 @@ from acmeow import (
     Identifier,
     RetryConfig,
 )
-from acmeow.exceptions import AcmeServerError
+from acmeow.exceptions import AcmeOrderError, AcmeServerError
 
 
 class TestAcmeClientInit:
@@ -782,30 +782,44 @@ class TestFinalizeOrderReadyTimeout:
             ]
             client.finalize_order(csr=csr_der)
 
-    def test_finalize_proceeds_when_order_stays_pending(self, client_with_pending_order):
-        """finalize_order proceeds with CSR submission when order stays pending.
+    def test_finalize_is_not_sent_while_order_stays_pending(self, client_with_pending_order):
+        """RFC 8555 s7.4: the CSR is never sent to an order that is not ready.
 
-        Some CAs never transition the order to 'ready'; the client should
-        attempt finalization anyway rather than timing out.
+        A server answers such a request with orderNotReady, so the client
+        times out with AcmeOrderError instead of sending it.
         """
         client = client_with_pending_order
         csr_der = self._make_external_csr()
-
-        finalize_ok = MagicMock(status_code=200, headers={"Replay-Nonce": "n2"})
-        finalize_ok.json.return_value = {"status": "processing"}
-        poll_valid = MagicMock(status_code=200, headers={"Replay-Nonce": "n3"})
-        poll_valid.json.return_value = {
-            "status": "valid",
-            "certificate": "https://acme.test/cert/1",
-        }
 
         with (
             patch("acmeow.client.time.sleep"),
             patch.object(client._http._session, "post") as mock_post,
         ):
-            mock_post.side_effect = [
-                self._pending_response("n1"),
-                finalize_ok,
-                poll_valid,
-            ]
+            mock_post.side_effect = [self._pending_response("n1"), self._pending_response("n2")]
+            with pytest.raises(AcmeOrderError, match="not ready"):
+                client.finalize_order(csr=csr_der)
+
+        posted_urls = [c.args[0] for c in mock_post.call_args_list]
+        assert "https://acme.test/order/1/finalize" not in posted_urls
+        assert posted_urls == ["https://acme.test/order/1"] * 2
+
+    def test_finalized_order_is_polled_without_resending_csr(self, client_with_pending_order):
+        """RFC 8555 s7.4: a "processing" order is polled, not finalized again."""
+        client = client_with_pending_order
+        csr_der = self._make_external_csr()
+
+        processing = MagicMock(status_code=200, headers={"Replay-Nonce": "n1"})
+        processing.json.return_value = {"status": "processing"}
+        valid = MagicMock(status_code=200, headers={"Replay-Nonce": "n2"})
+        valid.json.return_value = {"status": "valid", "certificate": "https://acme.test/cert/1"}
+
+        with (
+            patch("acmeow.client.time.sleep"),
+            patch.object(client._http._session, "post") as mock_post,
+        ):
+            mock_post.side_effect = [processing, valid]
             client.finalize_order(csr=csr_der)
+
+        posted_urls = [c.args[0] for c in mock_post.call_args_list]
+        assert "https://acme.test/order/1/finalize" not in posted_urls
+        assert client.order is not None and client.order.is_valid

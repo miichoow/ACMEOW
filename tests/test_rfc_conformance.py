@@ -472,8 +472,8 @@ class TestPollingFollowsRetryAfter:
 
         client = _client_with_authz(tmp_path)
         assert client._order is not None
-        client._order.status = OrderStatus.PROCESSING  # neither ready nor pending
-        waiting = _json_response({"status": "processing", "finalize": "f"}, "5")
+        client._order.status = OrderStatus.PENDING  # not ready yet: wait, do not finalize
+        waiting = _json_response({"status": "pending", "finalize": "f"}, "5")
         ready = _json_response({"status": "ready", "finalize": "f"})
         client._http.post_as_get = MagicMock(side_effect=[waiting, ready])
         client._http.post = MagicMock()  # type: ignore[method-assign]
