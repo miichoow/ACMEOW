@@ -26,6 +26,7 @@ class TestAcmeClientInit:
     def test_init_fetches_directory(self, temp_storage: Path):
         """Test that client fetches directory on init."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -44,6 +45,7 @@ class TestAcmeClientInit:
     def test_init_with_retry_config(self, temp_storage: Path):
         """Test initialization with custom retry config."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -64,6 +66,7 @@ class TestAcmeClientInit:
     def test_init_with_order_ready_timeout(self, temp_storage: Path):
         """order_ready_timeout is stored on the client."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -81,6 +84,7 @@ class TestAcmeClientInit:
     def test_init_missing_nonce_url_raises(self, temp_storage: Path):
         """Test that missing newNonce URL raises error."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newAccount": "https://acme.test/new-account",
         }
@@ -101,6 +105,7 @@ class TestAccountManagement:
     def client(self, temp_storage: Path):
         """Create a client with mocked directory fetch."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -127,6 +132,7 @@ class TestAccountManagement:
     def test_create_account_success(self, client: AcmeClient):
         """Test successful account creation."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {"status": "valid"}
         mock_response.status_code = 201
         mock_response.headers = {
@@ -143,6 +149,7 @@ class TestAccountManagement:
     def test_create_account_no_location_raises(self, client: AcmeClient):
         """Test that missing Location header raises error."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {"status": "valid"}
         mock_response.headers = {"Replay-Nonce": "new-nonce"}
         mock_response.status_code = 201
@@ -160,6 +167,7 @@ class TestOrderManagement:
     def client_with_account(self, temp_storage: Path):
         """Create a client with a valid account."""
         mock_dir_response = MagicMock()
+        mock_dir_response.status_code = 200
         mock_dir_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -191,6 +199,7 @@ class TestOrderManagement:
     def test_create_order_without_account_raises(self, temp_storage: Path):
         """Test that creating order without account raises error."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -240,6 +249,7 @@ class TestOrderManagement:
         mock_authz_response.status_code = 200
 
         mock_get_response = MagicMock()
+        mock_get_response.status_code = 200
         mock_get_response.json.return_value = {
             "status": "pending",
             "authorizations": ["https://acme.test/authz/1"],
@@ -273,6 +283,7 @@ class TestOrderRecovery:
         }))
 
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -322,6 +333,7 @@ class TestOrderRecovery:
         mock_head_response.headers = {"Replay-Nonce": "nonce"}
 
         mock_get_response = MagicMock()
+        mock_get_response.status_code = 200
         mock_get_response.json.return_value = {
             "status": "ready",
             "authorizations": ["https://acme.test/authz/1"],
@@ -387,6 +399,7 @@ class TestDnsVerification:
     def test_set_dns_config(self, temp_storage: Path):
         """Test setting DNS configuration."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -422,6 +435,7 @@ class TestPreferredChain:
         from acmeow.client import AcmeClient
 
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -445,6 +459,7 @@ class TestContextManager:
     def test_context_manager(self, temp_storage: Path):
         """Test client as context manager."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -461,6 +476,7 @@ class TestContextManager:
     def test_close_called(self, temp_storage: Path):
         """Test that close is called on exit."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -485,6 +501,7 @@ class TestFinalizeOrderExternalCSR:
     def client_with_ready_order(self, temp_storage: Path):
         """Client with an account and a READY order."""
         mock_dir = MagicMock()
+        mock_dir.status_code = 200
         mock_dir.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",
@@ -686,6 +703,7 @@ class TestFinalizeOrderReadyTimeout:
     def client_with_pending_order(self, temp_storage: Path):
         """Client with account + PENDING order and a short order_ready_timeout (4 s → 2 attempts)."""
         mock_dir = MagicMock()
+        mock_dir.status_code = 200
         mock_dir.json.return_value = {
             "newNonce": "https://acme.test/new-nonce",
             "newAccount": "https://acme.test/new-account",

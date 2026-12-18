@@ -277,6 +277,9 @@ class AcmeClient:
         """
         logger.info("Fetching ACME directory from %s", self._server_url)
         response = self._http.get(self._server_url)
+        if response.status_code >= 400:
+            # Report the server's own error, not a missing newNonce URL.
+            self._http._handle_error_response(response)
 
         try:
             self._directory = response.json()

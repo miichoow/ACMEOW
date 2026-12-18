@@ -62,6 +62,7 @@ def make_client(temp_storage: Path, directory_extra: dict[str, Any] | None = Non
     }
     directory.update(directory_extra or {})
     response = MagicMock()
+    response.status_code = 200
     response.json.return_value = directory
     response.headers = {}
     with patch("requests.Session.get", return_value=response):
