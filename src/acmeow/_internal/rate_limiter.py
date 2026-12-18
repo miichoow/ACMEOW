@@ -50,6 +50,9 @@ class RateLimitState:
         total_requests: Total requests made.
         total_rate_limits: Total rate limit responses received.
         total_wait_time: Total time spent waiting due to rate limits.
+        tokens: Requests currently allowed without waiting (token bucket),
+            or None before the first request (the bucket then starts full).
+        last_refill: When ``tokens`` was last refilled (monotonic time).
     """
 
     request_times: deque[float] = field(default_factory=lambda: deque(maxlen=1000))
@@ -58,6 +61,8 @@ class RateLimitState:
     total_requests: int = 0
     total_rate_limits: int = 0
     total_wait_time: float = 0.0
+    tokens: float | None = None
+    last_refill: float = 0.0
 
 
 @dataclass
@@ -144,14 +149,16 @@ class SmartRateLimiter:
         start_time = time.monotonic()
 
         while True:
-            wait_time = self._calculate_wait_time()
-
-            if wait_time <= 0:
-                # Can proceed immediately
-                with self._lock:
-                    self._state.request_times.append(time.monotonic())
+            # Checking and taking the token happen under one lock, so
+            # concurrent callers can never share the same token.
+            with self._lock:
+                now = time.monotonic()
+                wait_time = self._wait_time_locked(now)
+                if wait_time <= 0:
+                    self._state.tokens = (self._state.tokens or 0.0) - 1.0
+                    self._state.request_times.append(now)
                     self._state.total_requests += 1
-                return True
+                    return True
 
             # Without auto_wait the caller never blocks: refuse right away
             if not self._config.auto_wait:
@@ -182,32 +189,32 @@ class SmartRateLimiter:
         Returns:
             Wait time in seconds, or 0 if no wait needed.
         """
-        now = time.monotonic()
-
         with self._lock:
-            # Check if we're in a backoff period
-            if self._state.backoff_until > now:
-                return self._state.backoff_until - now
+            return self._wait_time_locked(time.monotonic())
 
-            # Check token bucket (sliding window)
-            if len(self._state.request_times) < self._config.burst_size:
-                return 0.0
+    def _wait_time_locked(self, now: float) -> float:
+        """Wait time before the next request; the caller holds ``self._lock``.
 
-            # Check rate limit
-            window_start = now - 1.0  # 1 second window
-            recent_requests = sum(
-                1 for t in self._state.request_times if t > window_start
-            )
+        A token bucket: it holds up to ``burst_size`` tokens, refills at
+        ``requests_per_second`` (also below one per second) and each request
+        takes one token, so the burst comes back after an idle period.
+        """
+        # Check if we're in a backoff period
+        if self._state.backoff_until > now:
+            return self._state.backoff_until - now
 
-            if recent_requests < self._config.requests_per_second:
-                return 0.0
+        capacity = float(max(1, self._config.burst_size))
+        rate = self._config.requests_per_second
+        if self._state.tokens is None:
+            self._state.tokens = capacity
+        else:
+            elapsed = max(0.0, now - self._state.last_refill)
+            self._state.tokens = min(capacity, self._state.tokens + elapsed * rate)
+        self._state.last_refill = now
 
-            # Need to wait for oldest request to expire from window
-            oldest_in_window = min(
-                (t for t in self._state.request_times if t > window_start),
-                default=now,
-            )
-            return max(0, oldest_in_window + 1.0 - now + 0.01)  # Small buffer
+        if self._state.tokens >= 1.0:
+            return 0.0
+        return (1.0 - self._state.tokens) / rate
 
     def record_rate_limit(
         self,
