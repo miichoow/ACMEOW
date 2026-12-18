@@ -724,8 +724,14 @@ class AcmeClient:
             )
 
         except AcmeServerError as e:
-            logger.warning("Discarding stale order (server rejected it): %s", e)
             self._order = None
+            if e.status_code >= 500:
+                # The server failed, it did not reject the order: the saved
+                # order may hold an issued certificate not yet downloaded, so
+                # it stays for the next run.
+                logger.warning("Could not refresh the saved order, keeping it: %s", e)
+                return
+            logger.warning("Discarding stale order (server rejected it): %s", e)
             order_path.unlink(missing_ok=True)
         except (KeyError, ValueError, json.JSONDecodeError) as e:
             logger.warning("Failed to load order: %s", e)

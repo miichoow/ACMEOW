@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -120,3 +121,46 @@ class TestKeyRolloverLostResponse:
         ):
             client.key_rollover()
         assert pending.exists()
+
+
+class TestSavedOrderKeptOnServerFailure:
+    """A 5xx while resuming must not delete an order awaiting download."""
+
+    @staticmethod
+    def _saved_order(storage: Path) -> Path:
+        orders = storage / "orders"
+        orders.mkdir(parents=True)
+        path = orders / "current_order.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "url": "https://acme.test/order/1",
+                    "status": "valid",
+                    "identifiers": [{"type": "dns", "value": "example.com"}],
+                    "finalize_url": "https://acme.test/order/1/finalize",
+                    "certificate_url": "https://acme.test/cert/1",
+                }
+            )
+        )
+        return path
+
+    @pytest.mark.parametrize("status", [500, 502, 503])
+    def test_server_error_keeps_order(self, tmp_path: Path, status: int) -> None:
+        path = self._saved_order(tmp_path)
+        client = make_client(tmp_path)
+        client._account = MagicMock(uri="https://acme.test/acct/1")
+        error = AcmeServerError(status, "urn:ietf:params:acme:error:serverInternal", "down")
+        with patch.object(client._http, "post_as_get", side_effect=error):
+            client.load_order()
+        assert path.exists()
+        assert client.order is None
+
+    @pytest.mark.parametrize("status", [400, 404])
+    def test_rejected_order_is_discarded(self, tmp_path: Path, status: int) -> None:
+        path = self._saved_order(tmp_path)
+        client = make_client(tmp_path)
+        client._account = MagicMock(uri="https://acme.test/acct/1")
+        error = AcmeServerError(status, "urn:ietf:params:acme:error:malformed", "gone")
+        with patch.object(client._http, "post_as_get", side_effect=error):
+            client.load_order()
+        assert not path.exists()
