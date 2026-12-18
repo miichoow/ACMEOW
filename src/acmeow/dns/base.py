@@ -117,8 +117,11 @@ class DnsProvider(ABC):
     def get_zone_for_domain(self, domain: str) -> str:
         """Get the DNS zone name for a domain.
 
-        Override this method if the provider requires zone lookup.
-        By default, returns the domain as-is.
+        Override this method if the provider requires zone lookup. By
+        default the zone is guessed as the last two labels of the name
+        (``example.com`` for ``www.sub.example.com``), which is wrong for
+        public suffixes such as ``co.uk``, so providers hosting those zones
+        should override it. A leading ``*.`` is ignored.
 
         Args:
             domain: The domain name.
@@ -126,6 +129,10 @@ class DnsProvider(ABC):
         Returns:
             The zone name (e.g., "example.com" for "sub.example.com").
         """
+        domain = domain.removeprefix("*.")
+        parts = domain.split(".")
+        if len(parts) > 2:
+            return ".".join(parts[-2:])
         return domain
 
     def supports_record_type(self, record_type: str) -> bool:
