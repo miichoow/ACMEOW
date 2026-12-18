@@ -86,9 +86,11 @@ _FINAL_FAILED_AUTHZ_STATUSES = frozenset(
 
 
 # Bounds for a server-suggested polling delay (Retry-After): never busy-loop,
-# never stall for longer than a minute between polls.
+# never stall for longer than ten minutes between polls. The server's interval is
+# honoured up to that bound rather than a shorter one: polling sooner than asked
+# is what RFC 8555 sections 7.4 and 7.5.1 ask clients not to do.
 _MIN_POLL_DELAY = 1.0
-_MAX_POLL_DELAY = 60.0
+_MAX_POLL_DELAY = 600.0
 
 
 def _poll_delay(default: float, retry_after: float | None) -> float:

@@ -341,11 +341,22 @@ class AcmeHttpClient:
         return parse_retry_after(response.headers.get("Retry-After"))
 
     def _retry_delay(self, response: requests.Response, attempt: int) -> float:
-        """Delay before retrying: the server's Retry-After (capped), else backoff."""
+        """Delay before retrying: the server's Retry-After, else backoff."""
         retry_after = self._get_retry_after(response)
         if retry_after is not None:
-            return min(retry_after, self._retry_config.max_delay)
+            return retry_after
         return self._retry_config.get_delay(attempt)
+
+    def _retry_after_too_long(self, response: requests.Response) -> bool:
+        """Whether the server asks for a wait beyond ``max_delay``.
+
+        RFC 8555 section 6.6 and RFC 9110 section 10.2.3: a request must not be
+        sent again before the time given in Retry-After. Waiting that long inside
+        a retry loop is not reasonable, so the error is reported to the caller
+        instead of being retried early.
+        """
+        retry_after = self._get_retry_after(response)
+        return retry_after is not None and retry_after > self._retry_config.max_delay
 
     def get(self, url: str) -> requests.Response:
         """Make an unauthenticated GET request with retry.
@@ -372,6 +383,9 @@ class AcmeHttpClient:
 
                 # Track the last retryable response for error reporting on exhaustion
                 last_response = response
+
+                if self._retry_after_too_long(response):
+                    break
 
                 delay = self._retry_delay(response, attempt)
 
@@ -494,6 +508,9 @@ class AcmeHttpClient:
 
                 # Check if we should retry
                 if self._should_retry(response, None):
+                    if self._retry_after_too_long(response):
+                        break
+
                     delay = self._retry_delay(response, attempt)
 
                     logger.warning(

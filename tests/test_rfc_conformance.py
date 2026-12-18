@@ -22,6 +22,7 @@ from acmeow._internal.http import (
     parse_alternate_links,
     parse_retry_after,
 )
+from acmeow.exceptions import AcmeError
 from acmeow.handlers.dns_persist import DnsPersistError, build_record_value, parse_record_value
 from acmeow.handlers.tls_alpn import (
     FileTlsAlpnHandler,
@@ -330,11 +331,28 @@ class TestRetryAfterParsing:
             assert http.get("https://acme.test/dir") is ok
         sleep.assert_called_once_with(1.0)  # falls back to the backoff delay
 
-    def test_huge_retry_after_is_capped_by_max_delay(self) -> None:
+    def test_get_does_not_retry_before_a_long_retry_after(self) -> None:
+        """RFC 9110 s10.2.3: do not resend before the time the server gave."""
+        from unittest.mock import MagicMock, patch
+
+        http = AcmeHttpClient(retry_config=RetryConfig(max_retries=3, max_delay=60.0))
+        busy = MagicMock(status_code=503, headers={"Retry-After": "86400"})
+        busy.json.side_effect = ValueError
+        busy.text = "busy"
+        with (
+            patch.object(http._session, "get", return_value=busy) as get,
+            patch("acmeow._internal.http.time.sleep") as sleep,
+            pytest.raises(AcmeError),
+        ):
+            http.get("https://acme.test/dir")
+        assert get.call_count == 1
+        sleep.assert_not_called()
+
+    def test_get_waits_for_a_retry_after_within_max_delay(self) -> None:
         from unittest.mock import MagicMock, patch
 
         http = AcmeHttpClient(retry_config=RetryConfig(max_retries=1, max_delay=60.0))
-        busy = MagicMock(status_code=503, headers={"Retry-After": "86400"})
+        busy = MagicMock(status_code=503, headers={"Retry-After": "45"})
         busy.json.side_effect = ValueError
         busy.text = "busy"
         ok = MagicMock(status_code=200, headers={})
@@ -343,7 +361,40 @@ class TestRetryAfterParsing:
             patch("acmeow._internal.http.time.sleep") as sleep,
         ):
             http.get("https://acme.test/dir")
-        sleep.assert_called_once_with(60.0)
+        sleep.assert_called_once_with(45.0)
+
+    def test_rate_limited_post_is_not_resent_before_retry_after(self) -> None:
+        """RFC 8555 s6.6: Retry-After says when the request may succeed again."""
+        from unittest.mock import MagicMock, patch
+
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        from acmeow import AcmeRateLimitError
+
+        http = AcmeHttpClient(retry_config=RetryConfig(max_retries=3, jitter=False))
+        http._nonce = "abc"
+        limited = MagicMock(
+            status_code=429,
+            headers={"Retry-After": "3600", "Content-Type": "application/problem+json"},
+        )
+        limited.json.return_value = {
+            "type": "urn:ietf:params:acme:error:rateLimited",
+            "detail": "too many",
+        }
+        with (
+            patch.object(http._session, "post", return_value=limited) as post,
+            patch("acmeow._internal.http.time.sleep") as sleep,
+            pytest.raises(AcmeRateLimitError) as info,
+        ):
+            http.post(
+                "https://acme.test/new-order",
+                {},
+                ec.generate_private_key(ec.SECP256R1()),
+                kid="https://acme.test/acct/1",
+            )
+        assert post.call_count == 1
+        sleep.assert_not_called()
+        assert info.value.retry_after == 3600.0
 
     def test_renewal_info_reads_http_date(self, tmp_path: Path) -> None:
         from unittest.mock import MagicMock, patch
@@ -396,7 +447,7 @@ class TestPollingFollowsRetryAfter:
             client._poll_order()
         sleep.assert_called_once_with(2)
 
-    @pytest.mark.parametrize(("header", "expected"), [("0", 1.0), ("86400", 60.0)])
+    @pytest.mark.parametrize(("header", "expected"), [("0", 1.0), ("300", 300.0), ("86400", 600.0)])
     def test_suggested_delay_is_bounded(self, tmp_path: Path, header: str, expected: float) -> None:
         client = _client_with_authz(tmp_path)
         processing = _json_response({"status": "processing", "finalize": "f"}, header)
