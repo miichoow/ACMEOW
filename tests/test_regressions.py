@@ -1,0 +1,62 @@
+"""Regression tests for failures that lose keys, accounts or issued certificates."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from acmeow import AcmeClient
+from acmeow.enums import AccountStatus
+
+DIRECTORY = {
+    "newNonce": "https://acme.test/new-nonce",
+    "newAccount": "https://acme.test/new-account",
+    "newOrder": "https://acme.test/new-order",
+    "keyChange": "https://acme.test/key-change",
+    "revokeCert": "https://acme.test/revoke-cert",
+}
+
+
+def _response(
+    body: dict | None = None, status: int = 200, headers: dict | None = None
+) -> MagicMock:
+    response = MagicMock()
+    response.json.return_value = body or {}
+    response.status_code = status
+    response.headers = {"Replay-Nonce": "nonce", **(headers or {})}
+    return response
+
+
+def make_client(storage: Path, email: str | None = "test@example.com") -> AcmeClient:
+    with patch("requests.Session.get", return_value=_response(DIRECTORY)):
+        return AcmeClient("https://acme.test/directory", email, storage)
+
+
+class TestAccountKeyKeptWithoutAccountJson:
+    """A key written before registration finished must never be replaced."""
+
+    def test_key_survives_when_registration_response_was_lost(self, tmp_path: Path) -> None:
+        first = make_client(tmp_path)
+        with (
+            patch.object(first._http._session, "head", return_value=_response()),
+            patch.object(first._http._session, "post", side_effect=OSError("lost")),
+            pytest.raises(OSError),
+        ):
+            first.create_account()
+        key_path = first.account.key_path
+        original = key_path.read_bytes()
+        assert not key_path.parent.parent.joinpath("account.json").exists()
+
+        second = make_client(tmp_path)
+        created = _response({"status": "valid"}, 200, {"Location": "https://acme.test/acct/1"})
+        with (
+            patch.object(second._http._session, "head", return_value=_response()),
+            patch.object(second._http._session, "post", return_value=created),
+        ):
+            account = second.create_account()
+
+        assert key_path.read_bytes() == original
+        assert account.uri == "https://acme.test/acct/1"
+        assert account.status is AccountStatus.VALID

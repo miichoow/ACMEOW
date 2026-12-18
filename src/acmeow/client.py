@@ -340,13 +340,14 @@ class AcmeClient:
             )
 
         # Create new key if needed
-        if not self._account.exists:
-            self._account.create_key()
-        elif not self._account.has_key:
-            raise AcmeAuthenticationError(
-                f"Account key {self._account.key_path} exists but cannot be read; "
-                "repair it or remove the account directory to register a new account"
-            )
+        if not self._account.has_key:
+            if not self._account.key_path.exists():
+                self._account.create_key()
+            else:
+                raise AcmeAuthenticationError(
+                    f"Account key {self._account.key_path} exists but cannot be read; "
+                    "repair it or remove the account directory to register a new account"
+                )
 
         # Build registration payload
         payload: dict[str, Any] = {}

@@ -283,7 +283,10 @@ class Account:
 
     def _load_existing_account(self) -> None:
         """Load existing account data and key from disk."""
-        if not self.exists:
+        # The key alone is enough to load: when newAccount reached the server but
+        # its response was lost, account.json was never written, and the key must
+        # survive so registering again returns the same account (RFC 8555 7.3.1).
+        if not self._key_path.exists():
             logger.debug("No existing account found for %s", self._email)
             return
 
@@ -314,6 +317,9 @@ class Account:
             status = account_data.get("status")
             if status:
                 self._status = AccountStatus(status)
+        except FileNotFoundError:
+            logger.debug("No account data %s: registration was not completed", self._account_path)
+            return
         except Exception as e:
             logger.warning("Failed to read account data %s: %s", self._account_path, e)
             self._uri = None
