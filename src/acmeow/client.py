@@ -80,6 +80,24 @@ _FINAL_FAILED_AUTHZ_STATUSES = frozenset(
 )
 
 
+# Bounds for a server-suggested polling delay (Retry-After): never busy-loop,
+# never stall for longer than a minute between polls.
+_MIN_POLL_DELAY = 1.0
+_MAX_POLL_DELAY = 60.0
+
+
+def _poll_delay(default: float, retry_after: float | None) -> float:
+    """Seconds to wait before the next poll.
+
+    RFC 8555 sections 7.4 and 7.5.1: the server may suggest a polling interval
+    with Retry-After. It is followed, within sane bounds; ``default`` is used
+    when the server gave none.
+    """
+    if retry_after is None:
+        return default
+    return min(max(retry_after, _MIN_POLL_DELAY), _MAX_POLL_DELAY)
+
+
 @dataclass
 class _PersistPlan:
     """A DNS-PERSIST-01 record to publish at one Validation Domain Name.
@@ -1177,6 +1195,7 @@ class AcmeClient:
             any_failed = False
             failed_domain = ""
             failed_error = ""
+            suggested: float | None = None
 
             for auth in self._order.authorizations:
                 # Fetch current status
@@ -1185,6 +1204,9 @@ class AcmeClient:
                     self._account.key,
                     self._account.uri,
                 )
+                retry_after = parse_retry_after(response.headers.get("Retry-After"))
+                if retry_after is not None:
+                    suggested = max(suggested or 0.0, retry_after)
                 data = response.json()
                 status = AuthorizationStatus(data.get("status", "pending"))
 
@@ -1215,7 +1237,7 @@ class AcmeClient:
                 attempt + 1,
                 max_attempts,
             )
-            time.sleep(interval)
+            time.sleep(_poll_delay(interval, suggested))
 
         raise AcmeTimeoutError("Authorization polling timed out")
 
@@ -1261,7 +1283,7 @@ class AcmeClient:
         # server reject the CSR if it is not actually ready.
         _ready_attempts = max(1, self._order_ready_timeout // 2)
         for attempt in range(_ready_attempts):
-            self._refresh_order()
+            retry_after = self._refresh_order()
             if self._order.is_ready or self._order.is_pending:
                 break
             if self._order.is_invalid:
@@ -1274,7 +1296,7 @@ class AcmeClient:
                 _ready_attempts,
                 self._order.status,
             )
-            time.sleep(2)
+            time.sleep(_poll_delay(2, retry_after))
         else:
             raise AcmeOrderError(
                 f"Order not ready for finalization after retries (status: {self._order.status})"
@@ -1354,10 +1376,15 @@ class AcmeClient:
             "Unable to parse external CSR. Provide a valid PEM or DER encoded CSR."
         )
 
-    def _refresh_order(self) -> None:
-        """Refresh the current order from the server."""
+    def _refresh_order(self) -> float | None:
+        """Refresh the current order from the server.
+
+        Returns:
+            The server's suggested polling delay (``Retry-After``) in seconds,
+            or None if it gave none.
+        """
         if not self._order or not self._account or not self._account.uri:
-            return
+            return None
 
         response = self._http.post_as_get(
             self._order.url,
@@ -1366,6 +1393,7 @@ class AcmeClient:
         )
         data = response.json()
         self._order.update_from_dict(data)
+        return parse_retry_after(response.headers.get("Retry-After"))
 
     def _poll_order(
         self,
@@ -1386,7 +1414,7 @@ class AcmeClient:
             return
 
         for attempt in range(max_attempts):
-            self._refresh_order()
+            retry_after = self._refresh_order()
 
             if self._order.is_valid:
                 logger.info("Order valid, certificate ready")
@@ -1404,7 +1432,7 @@ class AcmeClient:
                 max_attempts,
                 self._order.status,
             )
-            time.sleep(interval)
+            time.sleep(_poll_delay(interval, retry_after))
 
         raise AcmeTimeoutError("Order polling timed out")
 

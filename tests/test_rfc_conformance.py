@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 from cryptography import x509
@@ -352,3 +353,73 @@ class TestRetryAfterParsing:
         with patch("acmeow.client.compute_cert_id", return_value="aaa.bbb"):
             info = client.get_renewal_info("pem")
         assert info.retry_after == 0.0
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 sections 7.4 and 7.5.1: follow Retry-After while polling
+# --------------------------------------------------------------------------
+
+
+def _json_response(body: dict[str, object], retry_after: str | None = None) -> MagicMock:
+    response = MagicMock()
+    response.headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    response.json.return_value = body
+    return response
+
+
+class TestPollingFollowsRetryAfter:
+    def test_order_poll_sleeps_for_retry_after(self, tmp_path: Path) -> None:
+        client = _client_with_authz(tmp_path)
+        processing = _json_response({"status": "processing", "finalize": "f"}, "30")
+        valid = _json_response({"status": "valid", "finalize": "f", "certificate": "c"})
+        client._http.post_as_get = MagicMock(side_effect=[processing, valid])
+        with patch("acmeow.client.time.sleep") as sleep:
+            client._poll_order()
+        sleep.assert_called_once_with(30.0)
+
+    def test_order_poll_defaults_to_interval_without_header(self, tmp_path: Path) -> None:
+        client = _client_with_authz(tmp_path)
+        processing = _json_response({"status": "processing", "finalize": "f"})
+        valid = _json_response({"status": "valid", "finalize": "f", "certificate": "c"})
+        client._http.post_as_get = MagicMock(side_effect=[processing, valid])
+        with patch("acmeow.client.time.sleep") as sleep:
+            client._poll_order()
+        sleep.assert_called_once_with(2)
+
+    @pytest.mark.parametrize(("header", "expected"), [("0", 1.0), ("86400", 60.0)])
+    def test_suggested_delay_is_bounded(self, tmp_path: Path, header: str, expected: float) -> None:
+        client = _client_with_authz(tmp_path)
+        processing = _json_response({"status": "processing", "finalize": "f"}, header)
+        valid = _json_response({"status": "valid", "finalize": "f", "certificate": "c"})
+        client._http.post_as_get = MagicMock(side_effect=[processing, valid])
+        with patch("acmeow.client.time.sleep") as sleep:
+            client._poll_order()
+        sleep.assert_called_once_with(expected)
+
+    def test_authorization_poll_sleeps_for_retry_after(self, tmp_path: Path) -> None:
+        client = _client_with_authz(tmp_path)
+        ident = {"type": "dns", "value": "x.example"}
+        pending = _json_response({"identifier": ident, "status": "pending"}, "7")
+        valid = _json_response({"identifier": ident, "status": "valid"})
+        client._http.post_as_get = MagicMock(side_effect=[pending, valid])
+        with patch("acmeow.client.time.sleep") as sleep:
+            client._poll_authorizations()
+        sleep.assert_called_once_with(7.0)
+
+    def test_finalize_waits_for_ready_using_retry_after(self, tmp_path: Path) -> None:
+        from acmeow.enums import OrderStatus
+
+        client = _client_with_authz(tmp_path)
+        assert client._order is not None
+        client._order.status = OrderStatus.PROCESSING  # neither ready nor pending
+        waiting = _json_response({"status": "processing", "finalize": "f"}, "5")
+        ready = _json_response({"status": "ready", "finalize": "f"})
+        client._http.post_as_get = MagicMock(side_effect=[waiting, ready])
+        client._http.post = MagicMock()  # type: ignore[method-assign]
+        client._poll_order = MagicMock()  # type: ignore[method-assign]
+        client._save_order = MagicMock()  # type: ignore[method-assign]
+        client._account = MagicMock(uri="https://acme.test/acct/1")
+        client._account.get_certificate_paths.return_value = (tmp_path / "c", tmp_path / "k")
+        with patch("acmeow.client.time.sleep") as sleep:
+            client.finalize_order()
+        sleep.assert_called_once_with(5.0)
