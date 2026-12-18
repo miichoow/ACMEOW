@@ -61,3 +61,20 @@ def test_external_csr_never_returns_a_key_from_an_earlier_issuance(tmp_path: Pat
 
     assert key is None
 
+
+def test_external_csr_does_not_leave_the_previous_key_next_to_the_new_certificate(
+    tmp_path: Path,
+) -> None:
+    _issue_internal(tmp_path)
+    key_file = tmp_path / "certificates" / f"{DOMAIN}.key"
+    assert key_file.exists()
+
+    own_key = ec.generate_private_key(ec.SECP256R1())
+    csr = create_csr([Identifier.dns(DOMAIN)], own_key)
+    client = _prepare(tmp_path, FakeAcmeServer([DOMAIN]))
+    client.finalize_order(csr=csr)
+    client.get_certificate()
+
+    # The caller holds the key: no file may pose as the new certificate's key.
+    assert not key_file.exists()
+

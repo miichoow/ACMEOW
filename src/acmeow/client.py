@@ -1622,14 +1622,18 @@ class AcmeClient:
         logger.info("Certificate saved to %s", cert_path)
 
         # The key generated for this order (None if an external CSR was used).
-        # A key already stored under the same name belongs to an older
-        # certificate and must not be returned for this one.
+        # A key already stored under the same name belongs to the certificate
+        # just overwritten, so it is never returned and never left next to the
+        # new certificate, where it would look like that certificate's key.
         key_pem: str | None = None
         pending_key_path = self._get_pending_key_path()
         if pending_key_path.exists():
             key_pem = pending_key_path.read_text()
             key_path.write_text(key_pem)
             logger.info("Certificate key saved to %s", key_path)
+        elif key_path.exists():
+            key_path.unlink()
+            logger.info("Removed %s: it belonged to the replaced certificate", key_path)
 
         self._emit(HookEvent.CERTIFICATE_SAVED, path=str(cert_path), domains=self._order.domains)
 
