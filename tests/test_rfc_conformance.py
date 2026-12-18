@@ -1008,6 +1008,30 @@ class TestIdnIdentifier:
         with pytest.raises(AcmeConfigurationError):
             Identifier.dns("a" * 70 + ".bücher.example")
 
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            # IDNA2003 maps these to other names (fass.de, xn--nxasmq6b.com, ...).
+            ("faß.de", "xn--fa-hia.de"),
+            ("βόλος.com", "xn--nxasmm1c.com"),
+            ("ශ්\u200dරී.lk", "xn--10cl1a0b660p.lk"),
+            ("Bücher.example", "xn--bcher-kva.example"),
+        ],
+    )
+    def test_conversion_follows_idna2008(self, name: str, expected: str) -> None:
+        """RFC 9549 (updating RFC 5280 s7): U-labels convert per RFC 5891 (IDNA2008)."""
+        from acmeow import Identifier
+
+        assert Identifier.dns(name).value == expected
+
+    @pytest.mark.parametrize("name", ["\u2603.example", "\u265a.example"])
+    def test_code_points_disallowed_by_idna2008_are_rejected(self, name: str) -> None:
+        """RFC 9549 s1: symbols are DISALLOWED, not converted as IDNA2003 did."""
+        from acmeow import Identifier
+
+        with pytest.raises(AcmeConfigurationError):
+            Identifier.dns(name)
+
 
 # --------------------------------------------------------------------------
 # RFC 8738 section 3: IP addresses are requested with the "ip" identifier type
@@ -1216,3 +1240,24 @@ class TestDnsPersistDraft04:
 
         with pytest.raises(DnsPersistError, match="Malformed"):
             select_issuer_domain_name([name])
+
+    def test_account_digest_rejects_non_ascii_domain(self) -> None:
+        """Draft s12.2: non-ASCII input MUST be rejected, never mapped (faß != fass)."""
+        from acmeow.handlers.dns_persist import compute_account_digest
+
+        with pytest.raises(DnsPersistError, match="A-labels"):
+            compute_account_digest("faß.example", self.THUMB, self.ACCOUNT)
+
+    def test_account_digest_matches_draft_test_vectors(self) -> None:
+        """Draft s13.2 test vectors, including the A-label example."""
+        from acmeow.handlers.dns_persist import compute_account_digest
+
+        thumb = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
+        account = "https://ca.example/acct/123"
+        vectors = {
+            "example.com": "5SQm7n6tPh2-PlLbCKGnViTXX5z19SCN4cPGQHSk-kw",
+            "XN--FA-HIA.example.": "dc3zyKBvsc9_vyWQoZSyM4fgcN0d7jnr61730r7ekAw",
+            "*": "NpDnSwUthQK8zCgFdefYxAdAVPnygMLbs9US6oO-5ug",
+        }
+        for domain, digest in vectors.items():
+            assert compute_account_digest(domain, thumb, account) == f"sha-256/{digest}"

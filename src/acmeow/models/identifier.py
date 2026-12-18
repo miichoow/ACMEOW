@@ -8,6 +8,7 @@ from __future__ import annotations
 import ipaddress
 from dataclasses import dataclass
 
+from acmeow._internal.idn import to_a_labels
 from acmeow.enums import IdentifierType
 from acmeow.exceptions import AcmeConfigurationError
 
@@ -26,8 +27,9 @@ class Identifier:
     compressed), so ``2001:DB8:0:0:0:0:0:1`` becomes ``2001:db8::1``.
 
     A ``dns`` value with non-ASCII characters is converted to its A-label
-    (Punycode) form, as RFC 8555 sections 5 and 7.1.4 require, so
-    ``bücher.example`` becomes ``xn--bcher-kva.example``.
+    (Punycode) form, as RFC 8555 sections 5 and 7.1.4 require, using IDNA2008
+    (RFC 5891, required by RFC 9549), so ``bücher.example`` becomes
+    ``xn--bcher-kva.example`` and ``faß.de`` becomes ``xn--fa-hia.de``.
 
     Args:
         type: The type of identifier (DNS or IP).
@@ -54,9 +56,10 @@ class Identifier:
             object.__setattr__(self, "value", canonical)
         elif self.type is IdentifierType.DNS and not self.value.isascii():
             # RFC 8555 sections 5 and 7.1.4: the name is sent as it would appear
-            # in a certificate (RFC 5280 section 7), i.e. with A-labels.
+            # in a certificate (RFC 5280 section 7 as updated by RFC 9549), i.e.
+            # with IDNA2008 A-labels (RFC 5891).
             try:
-                a_label = self.value.encode("idna").decode("ascii")
+                a_label = to_a_labels(self.value)
             except UnicodeError as e:
                 raise AcmeConfigurationError(f"Invalid DNS identifier: {self.value!r}") from e
             object.__setattr__(self, "value", a_label)

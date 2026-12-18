@@ -152,17 +152,23 @@ def validation_domain_name(domain: str) -> str:
 def _digest_domain_name(domain: str) -> str:
     """Normalize a domain to the form hashed into the accountdigest.
 
-    Draft section 4.1 item 3: lowercase ASCII presentation form with A-labels
-    and no trailing dot. A ``*.`` wildcard prefix is dropped, since the record
-    lives at the base domain's Validation Domain Name.
+    Draft section 12.2: the input must already be ASCII, with internationalized
+    labels as A-labels; non-ASCII input is rejected rather than converted, so
+    that no Unicode mapping (such as IDNA2003 turning ``faß`` into ``fass``)
+    can change the name. ASCII letters are lowercased and a trailing dot is
+    removed. A ``*.`` wildcard prefix is dropped, since the record lives at the
+    base domain's Validation Domain Name.
     """
-    name = domain.removeprefix("*.").rstrip(".")
-    try:
-        name = name.encode("idna").decode("ascii")
-    except UnicodeError:
-        raise DnsPersistError(f"Invalid domain name: {domain!r}") from None
-    name = name.lower()
+    if not domain.isascii():
+        raise DnsPersistError(
+            f"Domain name must be ASCII with A-labels (draft section 12.2): {domain!r}"
+        )
+    name = domain.removeprefix("*.").rstrip(".").lower()
     if not name or len(name) > _MAX_ISSUER_NAME_LENGTH:
+        raise DnsPersistError(f"Invalid domain name: {domain!r}")
+    if name != "*" and any(
+        not label or len(label) > _MAX_LABEL_LENGTH for label in name.split(".")
+    ):
         raise DnsPersistError(f"Invalid domain name: {domain!r}")
     return name
 
