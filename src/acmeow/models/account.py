@@ -219,6 +219,25 @@ class Account:
         self._account_path.write_text(json.dumps(account_data, indent=2))
         logger.info("Account saved: %s", self._uri)
 
+    def update_email(self, email: str) -> None:
+        """Change the contact address after the server accepted the update.
+
+        The new address is stored in ``account.json`` and used for
+        :attr:`email` and :attr:`contact`. The storage directory keeps the
+        name it was created with.
+
+        Args:
+            email: The new contact address.
+
+        Raises:
+            AcmeConfigurationError: If the address cannot go in a single
+                ``mailto`` contact.
+        """
+        mailto_uri(email)
+        self._email = email
+        if self._uri is not None and self._status is not None:
+            self.save(self._uri, self._status.value)
+
     def update_key(self, new_key: ec.EllipticCurvePrivateKey) -> None:
         """Update the account key after a key rollover.
 

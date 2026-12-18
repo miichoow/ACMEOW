@@ -1734,6 +1734,7 @@ class AcmeClient:
 
         data = response.json()
         status = data.get("status", "valid")
+        self._account.update_email(email)
         self._account.save(self._account.uri, status)
         self._email = email
 
