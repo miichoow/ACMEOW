@@ -65,6 +65,16 @@ class _NoVerifyAdapter(HTTPAdapter):
 
 _DELAY_SECONDS_RE = re.compile(r"[0-9]+")
 
+# RFC 8555 section 6.5.1: a Replay-Nonce is base64url without padding.
+_NONCE_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _valid_nonce(value: object) -> str | None:
+    """Return the nonce if it is a well-formed Replay-Nonce value, else None."""
+    if isinstance(value, str) and _NONCE_RE.fullmatch(value):
+        return value
+    return None
+
 
 def parse_retry_after(value: object, now: datetime | None = None) -> float | None:
     """Parse a ``Retry-After`` header value (RFC 9110 section 10.2.3).
@@ -238,9 +248,9 @@ class AcmeHttpClient:
         try:
             response = self._session.head(self._new_nonce_url, timeout=self._timeout)
             response.raise_for_status()
-            nonce = response.headers.get("Replay-Nonce")
+            nonce = _valid_nonce(response.headers.get("Replay-Nonce"))
             if not nonce:
-                raise AcmeNetworkError("Server did not return Replay-Nonce header")
+                raise AcmeNetworkError("Server did not return a valid Replay-Nonce header")
             return nonce
         except requests.RequestException as e:
             raise AcmeNetworkError(f"Failed to fetch nonce: {e}", e) from e
@@ -251,7 +261,8 @@ class AcmeHttpClient:
         Args:
             response: HTTP response from ACME server.
         """
-        nonce = response.headers.get("Replay-Nonce")
+        # RFC 8555 section 6.5.1: "Clients MUST ignore invalid Replay-Nonce values."
+        nonce = _valid_nonce(response.headers.get("Replay-Nonce"))
         if nonce:
             with self._nonce_lock:
                 self._nonce = nonce

@@ -423,3 +423,43 @@ class TestPollingFollowsRetryAfter:
         with patch("acmeow.client.time.sleep") as sleep:
             client.finalize_order()
         sleep.assert_called_once_with(5.0)
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 6.5.1: clients MUST ignore invalid Replay-Nonce values
+# --------------------------------------------------------------------------
+
+
+class TestReplayNonceValidation:
+    @pytest.mark.parametrize("bad", ["not base64url!", "abc=", "a b", "", "ab\r\ncd", "é"])
+    def test_invalid_nonce_in_response_is_ignored(self, bad: str) -> None:
+        http = AcmeHttpClient()
+        http._update_nonce(MagicMock(headers={"Replay-Nonce": "good-nonce_1"}))
+        http._update_nonce(MagicMock(headers={"Replay-Nonce": bad}))
+        assert http._nonce == "good-nonce_1"  # the invalid value did not replace it
+
+    def test_valid_nonce_is_cached(self) -> None:
+        http = AcmeHttpClient()
+        http._update_nonce(MagicMock(headers={"Replay-Nonce": "AbC-123_xyz"}))
+        assert http._nonce == "AbC-123_xyz"
+
+    def test_invalid_nonce_from_new_nonce_endpoint_is_an_error(self) -> None:
+        from acmeow import AcmeNetworkError
+
+        http = AcmeHttpClient()
+        http.set_nonce_url("https://acme.test/nonce")
+        reply = MagicMock(headers={"Replay-Nonce": "not valid!"})
+        with (
+            patch.object(http._session, "head", return_value=reply),
+            pytest.raises(AcmeNetworkError, match="Replay-Nonce"),
+        ):
+            http._fetch_nonce()
+
+    def test_fresh_nonce_is_fetched_when_the_cached_one_was_invalid(self) -> None:
+        http = AcmeHttpClient()
+        http.set_nonce_url("https://acme.test/nonce")
+        http._update_nonce(MagicMock(headers={"Replay-Nonce": "bad nonce"}))
+        reply = MagicMock(headers={"Replay-Nonce": "fresh"})
+        with patch.object(http._session, "head", return_value=reply) as head:
+            assert http._get_nonce() == "fresh"
+        head.assert_called_once()
