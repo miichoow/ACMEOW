@@ -29,7 +29,12 @@ from acmeow._internal.crypto import (
 )
 from acmeow._internal.dns import DnsConfig, DnsVerifier
 from acmeow._internal.encoding import base64url_encode, base64url_encode_json
-from acmeow._internal.http import AcmeHttpClient, RetryConfig, parse_retry_after
+from acmeow._internal.http import (
+    AcmeHttpClient,
+    RetryConfig,
+    parse_alternate_links,
+    parse_retry_after,
+)
 from acmeow.ari import RenewalInfo, compute_cert_id
 from acmeow.enums import (
     AuthorizationStatus,
@@ -1515,18 +1520,11 @@ class AcmeClient:
         """
         from cryptography import x509
 
-        # Parse Link headers for alternate chains
-        link_header = response.headers.get("Link", "")
-        alternate_urls: list[str] = []
-
-        for link in link_header.split(","):
-            link = link.strip()
-            if 'rel="alternate"' in link:
-                # Extract URL from <url>
-                start = link.find("<")
-                end = link.find(">")
-                if start != -1 and end != -1:
-                    alternate_urls.append(link[start + 1 : end])
+        # Parse Link headers for alternate chains (RFC 8288)
+        alternate_urls = parse_alternate_links(
+            response.headers.get("Link", ""),
+            self._order.certificate_url if self._order else None,
+        )
 
         if not alternate_urls:
             logger.debug("No alternate certificate chains available")

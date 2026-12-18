@@ -15,11 +15,13 @@ import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import urljoin
 
 import requests
 import urllib3
 from cryptography.hazmat.primitives.asymmetric import ec
 from requests.adapters import HTTPAdapter
+from requests.utils import parse_header_links
 
 from acmeow._internal.crypto import sign_es256
 from acmeow._internal.encoding import base64url_encode, base64url_encode_json
@@ -102,6 +104,31 @@ def parse_retry_after(value: object, now: datetime | None = None) -> float | Non
         moment = moment.replace(tzinfo=timezone.utc)
     current = now or datetime.now(timezone.utc)
     return max(0.0, (moment - current).total_seconds())
+
+
+def parse_alternate_links(header: object, base_url: str | None = None) -> list[str]:
+    """Extract the ``rel="alternate"`` targets of a ``Link`` header.
+
+    RFC 8288 section 3 lets a ``rel`` value be a bare token or a quoted string,
+    and section 3.3 makes the parameter name and relation types
+    case-insensitive and allows several space-separated relation types in one
+    quoted value. Target URIs may be relative references.
+
+    Args:
+        header: Raw ``Link`` header value (may combine several link-values).
+        base_url: URL the header was received from, to resolve relative targets.
+
+    Returns:
+        Absolute URLs of the alternate links, in header order.
+    """
+    if not isinstance(header, str) or not header.strip():
+        return []
+    urls: list[str] = []
+    for link in parse_header_links(header):
+        rel = next((v for k, v in link.items() if k.lower() == "rel"), "")
+        if "alternate" in rel.lower().split():
+            urls.append(urljoin(base_url or "", link["url"]))
+    return urls
 
 
 # HTTP status codes that trigger retry

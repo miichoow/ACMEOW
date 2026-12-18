@@ -16,7 +16,12 @@ from cryptography import x509
 from cryptography.x509.oid import ExtensionOID
 
 from acmeow import AcmeClient
-from acmeow._internal.http import AcmeHttpClient, RetryConfig, parse_retry_after
+from acmeow._internal.http import (
+    AcmeHttpClient,
+    RetryConfig,
+    parse_alternate_links,
+    parse_retry_after,
+)
 from acmeow.handlers.tls_alpn import (
     FileTlsAlpnHandler,
     generate_tls_alpn_certificate,
@@ -463,3 +468,54 @@ class TestReplayNonceValidation:
         with patch.object(http._session, "head", return_value=reply) as head:
             assert http._get_nonce() == "fresh"
         head.assert_called_once()
+
+
+# --------------------------------------------------------------------------
+# RFC 8288 section 3: Link header parsing for alternate certificate chains
+# --------------------------------------------------------------------------
+
+
+class TestAlternateLinkParsing:
+    @pytest.mark.parametrize(
+        "header",
+        [
+            '<https://acme.test/cert/1/1>;rel="alternate"',
+            "<https://acme.test/cert/1/1>;rel=alternate",
+            '<https://acme.test/cert/1/1>; REL="Alternate"',
+            '<https://acme.test/cert/1/1>; rel="up alternate"',
+            '<https://acme.test/cert/1/1> ; title="a, b" ; rel=alternate',
+        ],
+    )
+    def test_alternate_forms_are_recognised(self, header: str) -> None:
+        assert parse_alternate_links(header) == ["https://acme.test/cert/1/1"]
+
+    def test_multiple_alternates_and_other_relations(self) -> None:
+        header = (
+            '<https://acme.test/directory>;rel="index", '
+            '<https://acme.test/cert/1/1>;rel="alternate", '
+            "<https://acme.test/cert/1/2>;rel=alternate"
+        )
+        assert parse_alternate_links(header) == [
+            "https://acme.test/cert/1/1",
+            "https://acme.test/cert/1/2",
+        ]
+
+    def test_relative_reference_is_resolved_against_the_base(self) -> None:
+        urls = parse_alternate_links("</cert/1/1>;rel=alternate", "https://acme.test/cert/1")
+        assert urls == ["https://acme.test/cert/1/1"]
+
+    @pytest.mark.parametrize("header", ["", None, '<https://a.test/x>;rel="index"', "garbage"])
+    def test_no_alternates(self, header: object) -> None:
+        assert parse_alternate_links(header) == []
+
+    def test_client_fetches_an_unquoted_alternate_chain(self, tmp_path: Path) -> None:
+        client = _client_with_authz(tmp_path)
+        alt = MagicMock()
+        alt.text = "not a certificate"
+        client._http.post_as_get = MagicMock(return_value=alt)
+        response = MagicMock()
+        response.headers = {"Link": "<https://acme.test/cert/1/1>;rel=alternate"}
+        response.text = "not a certificate"
+        client._select_preferred_chain(response, "Other Root")
+        client._http.post_as_get.assert_called_once()
+        assert client._http.post_as_get.call_args.args[0] == "https://acme.test/cert/1/1"
