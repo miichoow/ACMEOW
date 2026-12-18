@@ -37,6 +37,9 @@ else:
 
 logger = logging.getLogger(__name__)
 
+# RFC 5280 appendix A: ub-common-name is 64, so a longer value is not encodable.
+MAX_COMMON_NAME_LENGTH = 64
+
 # Type alias for keys that can sign certificates/CSRs
 SigningKeyTypes = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey
 
@@ -206,8 +209,12 @@ def create_csr(
 ) -> bytes:
     """Create a Certificate Signing Request (CSR).
 
-    Creates a CSR with the first identifier as the Common Name (CN)
-    and all identifiers as Subject Alternative Names (SANs).
+    Creates a CSR with all identifiers as Subject Alternative Names (SANs).
+    The first identifier is also used as the Common Name (CN), unless it is
+    longer than 64 characters (RFC 5280 ``ub-common-name``): RFC 8555 section
+    7.4 allows an identifier to appear in the SAN only, so the subject is then
+    left empty and the SAN extension is marked critical (RFC 5280 section
+    4.1.2.6).
 
     Args:
         identifiers: List of identifiers (domains/IPs) for the certificate.
@@ -218,15 +225,26 @@ def create_csr(
         DER-encoded CSR bytes.
 
     Raises:
-        AcmeConfigurationError: If no identifiers provided.
+        AcmeConfigurationError: If no identifiers are provided, or an explicit
+            ``common_name`` is longer than 64 characters.
     """
     if not identifiers:
         raise AcmeConfigurationError("At least one identifier is required for CSR")
 
-    cn = common_name or identifiers[0].value
+    cn: str | None
+    if common_name:
+        if len(common_name) > MAX_COMMON_NAME_LENGTH:
+            raise AcmeConfigurationError(
+                f"common_name is {len(common_name)} characters; "
+                f"the maximum is {MAX_COMMON_NAME_LENGTH} (RFC 5280)"
+            )
+        cn = common_name
+    else:
+        first = identifiers[0].value
+        cn = first if len(first) <= MAX_COMMON_NAME_LENGTH else None
 
     # Build subject
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)] if cn else [])
 
     # Build SANs
     san_entries: list[x509.GeneralName] = []
@@ -245,7 +263,7 @@ def create_csr(
     if san_entries:
         builder = builder.add_extension(
             x509.SubjectAlternativeName(san_entries),
-            critical=False,
+            critical=cn is None,
         )
 
     # Sign and return DER encoding. ML-DSA hashes internally: no hash algorithm.

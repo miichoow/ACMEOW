@@ -70,3 +70,62 @@ class TestTlsAlpnIpIdentifier:
         handler = FileTlsAlpnHandler(tmp_path)
         with pytest.raises(ValueError, match="Invalid domain"):
             handler.setup("../../etc/passwd", "token", "tok.thumb")
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 7.4 / RFC 5280: identifiers longer than ub-common-name (64)
+# --------------------------------------------------------------------------
+
+LONG_NAME = "a" * 60 + ".example.com"  # 72 characters, every label <= 63
+
+
+class TestLongIdentifiers:
+    def test_csr_for_long_identifier_uses_san_only(self) -> None:
+        """RFC 8555 s7.4: an identifier may appear in the SAN alone."""
+        from acmeow import Identifier, KeyType
+        from acmeow._internal.crypto import create_csr, generate_private_key
+
+        der = create_csr([Identifier.dns(LONG_NAME)], generate_private_key(KeyType.EC256))
+        csr = x509.load_der_x509_csr(der)
+        assert len(csr.subject) == 0
+        san = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        assert san.critical  # RFC 5280 4.1.2.6: critical when the subject is empty
+        assert san.value.get_values_for_type(x509.DNSName) == [LONG_NAME]
+
+    def test_csr_for_short_identifier_keeps_cn_and_noncritical_san(self) -> None:
+        from acmeow import Identifier, KeyType
+        from acmeow._internal.crypto import create_csr, generate_private_key
+
+        der = create_csr([Identifier.dns("example.com")], generate_private_key(KeyType.EC256))
+        csr = x509.load_der_x509_csr(der)
+        assert csr.subject.rfc4514_string() == "CN=example.com"
+        assert not csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).critical
+
+    def test_csr_boundary_of_64_characters_keeps_cn(self) -> None:
+        from acmeow import Identifier, KeyType
+        from acmeow._internal.crypto import create_csr, generate_private_key
+
+        name = "a" * 52 + ".example.com"
+        assert len(name) == 64
+        csr = x509.load_der_x509_csr(
+            create_csr([Identifier.dns(name)], generate_private_key(KeyType.EC256))
+        )
+        assert csr.subject.rfc4514_string() == f"CN={name}"
+
+    def test_csr_rejects_explicit_oversized_common_name(self) -> None:
+        from acmeow import AcmeConfigurationError, Identifier, KeyType
+        from acmeow._internal.crypto import create_csr, generate_private_key
+
+        with pytest.raises(AcmeConfigurationError, match="64"):
+            create_csr(
+                [Identifier.dns("example.com")],
+                generate_private_key(KeyType.EC256),
+                common_name=LONG_NAME,
+            )
+
+    def test_tls_alpn_certificate_for_long_identifier(self) -> None:
+        cert_pem, _ = generate_tls_alpn_certificate(LONG_NAME, "tok.thumb")
+        cert = x509.load_pem_x509_certificate(cert_pem)
+        assert len(cert.subject) == 0
+        assert _san(cert_pem).get_values_for_type(x509.DNSName) == [LONG_NAME]
+        assert validate_tls_alpn_certificate(cert_pem, LONG_NAME, "tok.thumb")

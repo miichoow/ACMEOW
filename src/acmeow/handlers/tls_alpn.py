@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.types import CertificateIssuerPrivateKeyTypes
 from cryptography.x509.oid import ExtensionOID, NameOID, ObjectIdentifier
 
+from acmeow._internal.crypto import MAX_COMMON_NAME_LENGTH
 from acmeow.handlers.base import ChallengeHandler
 
 if TYPE_CHECKING:
@@ -91,10 +92,10 @@ def generate_tls_alpn_certificate(
     # Encoded as ASN.1 OCTET STRING: 04 20 <32 bytes>
     extension_value = bytes([0x04, 0x20]) + auth_hash
 
-    # Create certificate subject
-    subject = x509.Name([
-        x509.NameAttribute(NameOID.COMMON_NAME, domain),
-    ])
+    # Create certificate subject. RFC 8737 does not need a CN, and a name over
+    # 64 characters cannot be one (RFC 5280 ub-common-name): leave it empty.
+    use_cn = len(domain) <= MAX_COMMON_NAME_LENGTH
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, domain)] if use_cn else [])
 
     # Calculate validity period
     now = datetime.now(timezone.utc)
@@ -115,7 +116,7 @@ def generate_tls_alpn_certificate(
     # Add Subject Alternative Name with the identifier (dNSName or iPAddress)
     builder = builder.add_extension(
         x509.SubjectAlternativeName([_san_entry(domain)]),
-        critical=False,
+        critical=not use_cn,  # RFC 5280 4.1.2.6: SAN is critical with an empty subject
     )
 
     # Add the acmeIdentifier extension (MUST be critical per RFC 8737)
