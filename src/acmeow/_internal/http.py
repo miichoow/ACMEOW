@@ -435,7 +435,10 @@ class AcmeHttpClient:
                 # Track the last retryable response for error reporting on exhaustion
                 last_response = response
 
-                if self._retry_after_too_long(response):
+                # No attempt left: report now instead of waiting for nothing.
+                if attempt >= self._retry_config.max_retries or self._retry_after_too_long(
+                    response
+                ):
                     break
 
                 delay = self._retry_delay(response, attempt)
@@ -568,7 +571,10 @@ class AcmeHttpClient:
 
                 # Check if we should retry
                 if self._should_retry(response, None):
-                    if self._retry_after_too_long(response):
+                    # No attempt left: report now instead of waiting for nothing.
+                    if attempt >= self._retry_config.max_retries or self._retry_after_too_long(
+                        response
+                    ):
                         break
 
                     delay = self._retry_delay(response, attempt)
