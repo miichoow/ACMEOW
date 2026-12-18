@@ -1026,7 +1026,7 @@ class TestHttpsRequired:
     def test_https_directory_is_accepted(self, tmp_path: Path) -> None:
         with patch.object(AcmeClient, "_fetch_directory"):
             client = AcmeClient("HTTPS://acme.test/dir/", None, tmp_path)
-        assert client.server_url == "HTTPS://acme.test/dir"
+        assert client.server_url == "HTTPS://acme.test/dir/"
 
 
 # --------------------------------------------------------------------------

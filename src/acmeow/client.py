@@ -182,7 +182,7 @@ class AcmeClient:
             raise AcmeConfigurationError(
                 f"ACME server URL must use https (RFC 8555 section 6.1): {server_url!r}"
             )
-        self._server_url = server_url.rstrip("/")
+        self._server_url = server_url
         self._email = email or None
         self._storage_path = Path(storage_path)
         self._verify_ssl = verify_ssl
