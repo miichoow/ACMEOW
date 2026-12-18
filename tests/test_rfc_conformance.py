@@ -1841,3 +1841,44 @@ class TestMailtoEncoding:
 
         with pytest.raises(AcmeConfigurationError, match="Invalid email"):
             mailto_uri("admin@exa☃mple.example")
+
+
+# --------------------------------------------------------------------------
+# RFC 5480 section 4: the signature hash matches the curve
+# --------------------------------------------------------------------------
+
+
+class TestSignatureHashMatchesKey:
+    @pytest.mark.parametrize(
+        ("curve", "oid"),
+        [
+            ("SECP256R1", "1.2.840.10045.4.3.2"),  # ecdsa-with-SHA256
+            ("SECP384R1", "1.2.840.10045.4.3.3"),  # ecdsa-with-SHA384
+            ("SECP521R1", "1.2.840.10045.4.3.4"),  # ecdsa-with-SHA512
+        ],
+    )
+    def test_csr_and_alpn_certificate(self, curve: str, oid: str) -> None:
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        from acmeow import Identifier
+        from acmeow._internal.crypto import create_csr
+        from acmeow.handlers.tls_alpn import generate_tls_alpn_certificate
+
+        key = ec.generate_private_key(getattr(ec, curve)())
+        csr = x509.load_der_x509_csr(create_csr([Identifier.dns("example.com")], key))
+        assert csr.signature_algorithm_oid.dotted_string == oid
+        assert csr.is_signature_valid
+
+        cert_pem, _ = generate_tls_alpn_certificate("example.com", "tok.thumb", key=key)
+        cert = x509.load_pem_x509_certificate(cert_pem)
+        assert cert.signature_algorithm_oid.dotted_string == oid
+
+    def test_rsa_keeps_sha256(self) -> None:
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        from acmeow import Identifier
+        from acmeow._internal.crypto import create_csr
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        csr = x509.load_der_x509_csr(create_csr([Identifier.dns("example.com")], key))
+        assert csr.signature_hash_algorithm.name == "sha256"

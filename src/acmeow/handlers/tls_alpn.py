@@ -19,12 +19,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.types import CertificateIssuerPrivateKeyTypes
 from cryptography.x509.oid import ExtensionOID, NameOID, ObjectIdentifier
 
-from acmeow._internal.crypto import MAX_COMMON_NAME_LENGTH
+from acmeow._internal.crypto import MAX_COMMON_NAME_LENGTH, signature_hash
 from acmeow.handlers.base import ChallengeHandler
 
 if TYPE_CHECKING:
@@ -125,8 +125,8 @@ def generate_tls_alpn_certificate(
         critical=True,
     )
 
-    # Sign the certificate
-    certificate = builder.sign(signing_key, hashes.SHA256())
+    # Sign the certificate with the hash matching the key (RFC 5480 section 4)
+    certificate = builder.sign(signing_key, signature_hash(signing_key))
 
     # Serialize to PEM
     cert_pem = certificate.public_bytes(serialization.Encoding.PEM)

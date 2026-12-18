@@ -67,6 +67,23 @@ def is_mldsa_key(key: object) -> bool:
     )
 
 
+def signature_hash(key: object) -> hashes.SHA256 | hashes.SHA384 | hashes.SHA512 | None:
+    """Hash algorithm to sign certificates and CSRs with ``key``.
+
+    RFC 5480 section 4 recommends a hash that matches the curve: SHA-256 with
+    P-256, SHA-384 with P-384 and SHA-512 with P-521. RSA keys use SHA-256.
+    ML-DSA hashes internally, so it takes no hash algorithm (None).
+    """
+    if is_mldsa_key(key):
+        return None
+    if isinstance(key, ec.EllipticCurvePrivateKey):
+        if key.curve.key_size >= 521:
+            return hashes.SHA512()
+        if key.curve.key_size >= 384:
+            return hashes.SHA384()
+    return hashes.SHA256()
+
+
 def generate_private_key(key_type: KeyType) -> CertKeyTypes:
     """Generate a private key of the specified type.
 
@@ -275,9 +292,9 @@ def create_csr(
             critical=cn is None,
         )
 
-    # Sign and return DER encoding. ML-DSA hashes internally: no hash algorithm.
-    algorithm = None if is_mldsa_key(key) else hashes.SHA256()
-    csr = builder.sign(key, algorithm)
+    # Sign and return DER encoding, with the hash matching the key (RFC 5480
+    # section 4). ML-DSA hashes internally: no hash algorithm.
+    csr = builder.sign(key, signature_hash(key))
     return csr.public_bytes(serialization.Encoding.DER)
 
 
