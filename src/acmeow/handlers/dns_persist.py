@@ -32,20 +32,28 @@ PERSIST_LABEL = "_validation-persist"
 WILDCARD_POLICY = "wildcard"
 """``policy`` parameter value that extends authorization to wildcard names."""
 
-# RFC 8659 section 4.2: a parameter tag is one or more alphanumerics.
-_TAG_RE = re.compile(r"^[A-Za-z0-9]+$")
+# RFC 8659 section 4.2 ABNF:
+#   label  = (ALPHA / DIGIT) *( *("-") (ALPHA / DIGIT) )
+#   tag    = (ALPHA / DIGIT) *( *("-") (ALPHA / DIGIT) )
+#   value  = *(%x21-3A / %x3C-7E)
+# A tag therefore may contain hyphens (not at either end), and a value is
+# printable US-ASCII excluding ";" (%x3B) and whitespace, and may be empty.
+_LABEL_PATTERN = r"[A-Za-z0-9](?:-*[A-Za-z0-9])*"
+_TAG_RE = re.compile(_LABEL_PATTERN)
+_VALUE_RE = re.compile(r"[\x21-\x3A\x3C-\x7E]*")
 
-# RFC 8659 section 4.2: a parameter value is printable US-ASCII excluding
-# ";" (%x3B), which terminates the parameter. Whitespace is excluded too so a
-# value cannot silently absorb the separator between parameters.
-_VALUE_RE = re.compile(r"^[\x21-\x3A\x3C-\x7E]+$")
+# issuer-domain-name = label *("." label). The empty string is deliberately
+# rejected here -- ";" alone means "no issuer permitted" in CAA, which is never
+# a valid dns-persist-01 record. A trailing dot is not part of the grammar.
+_ISSUER_RE = re.compile(rf"{_LABEL_PATTERN}(?:\.{_LABEL_PATTERN})*")
+_MAX_LABEL_LENGTH = 63  # RFC 1035: DNS labels are at most 63 octets
 
-# An issuer-domain-name is a DNS name; allow the usual LDH label set. The empty
-# string is deliberately rejected here -- ";" alone means "no issuer permitted"
-# in CAA, which is never a valid dns-persist-01 record.
-_ISSUER_RE = re.compile(
-    r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*\.?$"
-)
+
+def _is_valid_issuer(name: str) -> bool:
+    """Whether ``name`` is an issuer-domain-name per RFC 8659 section 4.2."""
+    return bool(_ISSUER_RE.fullmatch(name)) and all(
+        len(label) <= _MAX_LABEL_LENGTH for label in name.split(".")
+    )
 
 
 class DnsPersistError(ValueError):
@@ -150,10 +158,13 @@ def build_record_value(
             containing ``";"`` would otherwise inject extra parameters into
             the published record.
     """
-    if not _ISSUER_RE.match(issuer_domain_name):
+    if not _is_valid_issuer(issuer_domain_name):
         raise DnsPersistError(
             f"Invalid issuer domain name: {issuer_domain_name!r}"
         )
+
+    if not accounturi:
+        raise DnsPersistError("accounturi must not be empty")
 
     parts = [issuer_domain_name, f"accounturi={_check_value('accounturi', accounturi)}"]
 
@@ -164,7 +175,7 @@ def build_record_value(
         parts.append(f"persistUntil={_normalize_persist_until(persist_until)}")
 
     for tag, value in (parameters or {}).items():
-        if not _TAG_RE.match(tag):
+        if not _TAG_RE.fullmatch(tag):
             raise DnsPersistError(f"Invalid parameter tag: {tag!r}")
         parts.append(f"{tag}={_check_value(tag, value)}")
 
@@ -192,7 +203,7 @@ def parse_record_value(value: str) -> PersistRecordValue:
     segments = value.split(";")
     issuer = segments[0].strip()
 
-    if not _ISSUER_RE.match(issuer):
+    if not _is_valid_issuer(issuer):
         raise DnsPersistError(f"Invalid issuer domain name: {issuer!r}")
 
     accounturi: str | None = None
@@ -212,7 +223,7 @@ def parse_record_value(value: str) -> PersistRecordValue:
 
         tag = tag.strip()
         raw = raw.strip()
-        if not _TAG_RE.match(tag):
+        if not _TAG_RE.fullmatch(tag):
             raise DnsPersistError(f"Invalid parameter tag: {tag!r}")
 
         if tag == "accounturi":
@@ -229,7 +240,7 @@ def parse_record_value(value: str) -> PersistRecordValue:
         else:
             extra.append((tag, _check_value(tag, raw)))
 
-    if accounturi is None:
+    if not accounturi:
         raise DnsPersistError("Record is missing the mandatory accounturi parameter")
 
     return PersistRecordValue(
@@ -277,7 +288,7 @@ def select_issuer_domain_name(
 
 def _check_value(tag: str, value: str) -> str:
     """Validate a parameter value against RFC 8659 issue-value syntax."""
-    if not _VALUE_RE.match(value):
+    if not _VALUE_RE.fullmatch(value):
         raise DnsPersistError(
             f"Invalid value for parameter {tag!r}: {value!r} "
             "(must be printable US-ASCII without ';' or whitespace)"

@@ -22,6 +22,7 @@ from acmeow._internal.http import (
     parse_alternate_links,
     parse_retry_after,
 )
+from acmeow.handlers.dns_persist import DnsPersistError, build_record_value, parse_record_value
 from acmeow.handlers.tls_alpn import (
     FileTlsAlpnHandler,
     generate_tls_alpn_certificate,
@@ -583,3 +584,57 @@ class TestOptionalContact:
             client.update_account()
         client.update_account("new@example.com")
         assert client._http.post.call_args.args[1] == {"contact": ["mailto:new@example.com"]}
+
+
+# --------------------------------------------------------------------------
+# RFC 8659 section 4.2: issue-value ABNF (used by dns-persist-01 records)
+# --------------------------------------------------------------------------
+
+
+class TestIssueValueGrammar:
+    URI = "https://ca.example/acct/1"
+
+    def test_hyphenated_parameter_tag_is_accepted(self) -> None:
+        value = build_record_value("ca.example", self.URI, parameters={"x-y": "z"})
+        assert value.endswith("x-y=z")
+        assert parse_record_value(value).parameters == (("x-y", "z"),)
+
+    @pytest.mark.parametrize("tag", ["-x", "x-", "x y", "", "x_y", "x=y"])
+    def test_malformed_parameter_tag_is_rejected(self, tag: str) -> None:
+        with pytest.raises(DnsPersistError, match="tag"):
+            build_record_value("ca.example", self.URI, parameters={tag: "z"})
+
+    def test_empty_parameter_value_is_allowed_by_the_grammar(self) -> None:
+        """value = *(%x21-3A / %x3C-7E) can be empty."""
+        parsed = parse_record_value(f"ca.example; accounturi={self.URI}; foo=")
+        assert parsed.parameters == (("foo", ""),)
+        assert build_record_value("ca.example", self.URI, parameters={"foo": ""}).endswith("foo=")
+
+    def test_accounturi_is_still_mandatory_and_non_empty(self) -> None:
+        with pytest.raises(DnsPersistError, match="accounturi"):
+            parse_record_value("ca.example; accounturi=")
+        with pytest.raises(DnsPersistError, match="accounturi"):
+            build_record_value("ca.example", "")
+
+    @pytest.mark.parametrize("issuer", ["ca.example.", "ca..example", "-ca.example", "ca-.example", "."])
+    def test_issuer_outside_the_grammar_is_rejected(self, issuer: str) -> None:
+        with pytest.raises(DnsPersistError, match="issuer"):
+            build_record_value(issuer, self.URI)
+        with pytest.raises(DnsPersistError, match="issuer"):
+            parse_record_value(f"{issuer}; accounturi={self.URI}")
+
+    @pytest.mark.parametrize("issuer", ["ca.example", "letsencrypt.org", "a--b.example", "1.example", "x"])
+    def test_issuer_inside_the_grammar_is_accepted(self, issuer: str) -> None:
+        assert parse_record_value(build_record_value(issuer, self.URI)).issuer_domain_name == issuer
+
+    def test_issuer_label_over_63_characters_is_rejected(self) -> None:
+        with pytest.raises(DnsPersistError, match="issuer"):
+            build_record_value("a" * 64 + ".example", self.URI)
+
+    @pytest.mark.parametrize("value", ["abc\n", "abc\r\n", "a\tb", "a\x7fb", "café"])
+    def test_trailing_newline_and_control_characters_are_rejected(self, value: str) -> None:
+        """``$`` would accept a trailing newline; the grammar does not."""
+        with pytest.raises(DnsPersistError):
+            build_record_value("ca.example", value)
+        with pytest.raises(DnsPersistError):
+            build_record_value("ca.example", self.URI, parameters={"foo": value})
