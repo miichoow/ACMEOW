@@ -519,3 +519,67 @@ class TestAlternateLinkParsing:
         client._select_preferred_chain(response, "Other Root")
         client._http.post_as_get.assert_called_once()
         assert client._http.post_as_get.call_args.args[0] == "https://acme.test/cert/1/1"
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 7.3: the account "contact" field is optional
+# --------------------------------------------------------------------------
+
+
+class TestOptionalContact:
+    def _client(self, tmp_path: Path, email: str | None) -> AcmeClient:
+        with patch.object(AcmeClient, "_fetch_directory"):
+            client = AcmeClient("https://acme.test/dir", email, tmp_path)
+        client._directory = {"newAccount": "https://acme.test/new-acct"}
+        reply = MagicMock()
+        reply.headers = {"Location": "https://acme.test/acct/1"}
+        reply.json.return_value = {"status": "valid"}
+        client._http.post = MagicMock(return_value=reply)
+        return client
+
+    @pytest.mark.parametrize("email", [None, ""])
+    def test_account_is_registered_without_contact(self, tmp_path: Path, email: str | None) -> None:
+        client = self._client(tmp_path, email)
+        account = client.create_account()
+        payload = client._http.post.call_args.args[1]
+        assert "contact" not in payload
+        assert payload["termsOfServiceAgreed"] is True
+        assert account.contact is None
+        assert account.is_valid
+        assert client.email is None
+
+    def test_account_with_email_still_sends_contact(self, tmp_path: Path) -> None:
+        client = self._client(tmp_path, "admin@example.com")
+        client.create_account()
+        assert client._http.post.call_args.args[1]["contact"] == ["mailto:admin@example.com"]
+
+    def test_contactless_account_is_stored_and_reloaded(self, tmp_path: Path) -> None:
+        self._client(tmp_path, None).create_account()
+        again = self._client(tmp_path, None)
+        again.create_account()
+        again._http.post.assert_not_called()  # reused from disk, not registered twice
+
+    def test_contactless_storage_cannot_collide_with_an_email(self, tmp_path: Path) -> None:
+        self._client(tmp_path, None).create_account()
+        other = self._client(tmp_path, "someone@example.com")
+        other.create_account()
+        other._http.post.assert_called_once()  # a distinct account directory
+
+    def test_invalid_email_is_still_rejected(self, tmp_path: Path) -> None:
+        from acmeow import AcmeConfigurationError
+
+        with (
+            patch.object(AcmeClient, "_fetch_directory"),
+            pytest.raises(AcmeConfigurationError, match="Invalid email"),
+        ):
+            AcmeClient("https://acme.test/dir", "not-an-email", tmp_path).create_account()
+
+    def test_update_account_without_any_email_is_an_error(self, tmp_path: Path) -> None:
+        from acmeow import AcmeConfigurationError
+
+        client = self._client(tmp_path, None)
+        client.create_account()
+        with pytest.raises(AcmeConfigurationError, match="no contact"):
+            client.update_account()
+        client.update_account("new@example.com")
+        assert client._http.post.call_args.args[1] == {"contact": ["mailto:new@example.com"]}

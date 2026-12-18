@@ -126,7 +126,8 @@ class AcmeClient:
 
     Args:
         server_url: ACME server directory URL.
-        email: Account email address.
+        email: Account email address. ``None`` or an empty string registers the
+            account without a contact (optional per RFC 8555 section 7.3).
         storage_path: Directory for storing account and certificate data.
         proxy_url: URL to the proxy. Default None.
         verify_ssl: Whether to verify SSL certificates. ``True`` uses the
@@ -159,7 +160,7 @@ class AcmeClient:
     def __init__(
         self,
         server_url: str,
-        email: str,
+        email: str | None,
         storage_path: Path | str,
         proxy_url: str | None = None,
         verify_ssl: bool | str = True,
@@ -168,7 +169,7 @@ class AcmeClient:
         order_ready_timeout: int = 30,
     ) -> None:
         self._server_url = server_url.rstrip("/")
-        self._email = email
+        self._email = email or None
         self._storage_path = Path(storage_path)
         self._verify_ssl = verify_ssl
         self._order_ready_timeout = order_ready_timeout
@@ -207,8 +208,8 @@ class AcmeClient:
         return self._server_url
 
     @property
-    def email(self) -> str:
-        """Account email address."""
+    def email(self) -> str | None:
+        """Account email address, or None if the account has no contact."""
         return self._email
 
     @property
@@ -310,10 +311,10 @@ class AcmeClient:
             self._account.create_key()
 
         # Build registration payload
-        payload: dict[str, Any] = {
-            "termsOfServiceAgreed": True,
-            "contact": [self._account.contact],
-        }
+        payload: dict[str, Any] = {"termsOfServiceAgreed": True}
+        # RFC 8555 section 7.3: "contact" is optional.
+        if self._account.contact is not None:
+            payload["contact"] = [self._account.contact]
 
         # Add EAB if required
         if self._is_eab_required():
@@ -328,7 +329,7 @@ class AcmeClient:
         if not new_account_url:
             raise AcmeNetworkError("Directory missing newAccount URL")
 
-        logger.info("Creating account for %s", self._email)
+        logger.info("Creating account for %s", self._email or "(no contact)")
         response = self._http.post(
             new_account_url,
             payload,
@@ -1625,6 +1626,8 @@ class AcmeClient:
 
         if email is None:
             email = self._email
+        if email is None:
+            raise AcmeConfigurationError("No email given and the account has no contact")
 
         logger.info("Updating account contact to: %s", email)
 

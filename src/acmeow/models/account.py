@@ -24,6 +24,9 @@ from acmeow.exceptions import AcmeAuthenticationError, AcmeConfigurationError
 
 logger = logging.getLogger(__name__)
 
+NO_CONTACT_NAME = "_no-contact"
+"""Directory name used to store an account that has no contact."""
+
 
 class Account:
     """ACME account management.
@@ -33,7 +36,8 @@ class Account:
     by the ACME specification.
 
     Args:
-        email: Account email address.
+        email: Account email address. ``None`` or an empty string creates an
+            account without a contact, which RFC 8555 section 7.3 allows.
         storage_path: Base directory for storing account data.
         server_url: ACME server URL (used to organize storage by server).
 
@@ -43,14 +47,17 @@ class Account:
 
     def __init__(
         self,
-        email: str,
+        email: str | None,
         storage_path: Path,
         server_url: str,
     ) -> None:
-        if not self._is_valid_email(email):
+        email = email or None
+        if email is not None and not self._is_valid_email(email):
             raise AcmeConfigurationError(f"Invalid email address: {email}")
 
         self._email = email
+        # Storage name. "_no-contact" has no "@", so it cannot collide with an address.
+        name = email if email is not None else NO_CONTACT_NAME
         self._storage_path = storage_path
         self._server_host = urlparse(server_url).hostname or "unknown"
 
@@ -62,17 +69,17 @@ class Account:
 
         # Set up paths
         self._account_dir = (
-            self._storage_path / "accounts" / self._server_host / self._email
+            self._storage_path / "accounts" / self._server_host / name
         )
-        self._key_path = self._account_dir / "keys" / f"{self._email}.key"
+        self._key_path = self._account_dir / "keys" / f"{name}.key"
         self._account_path = self._account_dir / "account.json"
 
         # Try to load existing account
         self._load_existing_account()
 
     @property
-    def email(self) -> str:
-        """Account email address."""
+    def email(self) -> str | None:
+        """Account email address, or None if the account has no contact."""
         return self._email
 
     @property
@@ -133,9 +140,9 @@ class Account:
         )
 
     @property
-    def contact(self) -> str:
-        """Contact URL for the account (mailto: format)."""
-        return f"mailto:{self._email}"
+    def contact(self) -> str | None:
+        """Contact URL for the account (mailto: format), or None if there is none."""
+        return f"mailto:{self._email}" if self._email is not None else None
 
     def create_key(self) -> None:
         """Generate a new account key.

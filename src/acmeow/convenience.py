@@ -155,7 +155,7 @@ def get_certificate_info(cert_pem: str | bytes) -> CertificateInfo:
 
 def quick_issue(
     domain: str,
-    email: str,
+    email: str | None,
     handler: ChallengeHandler,
     challenge_type: ChallengeType = ChallengeType.DNS,
     key_type: KeyType = KeyType.EC384,
@@ -258,7 +258,7 @@ class BatchResult:
 
 def issue_batch(
     domains: list[str | list[str]],
-    email: str,
+    email: str | None,
     handler: ChallengeHandler,
     challenge_type: ChallengeType = ChallengeType.DNS,
     key_type: KeyType = KeyType.EC384,
@@ -364,7 +364,7 @@ def issue_batch(
 def _check_ari(
     cert_pem: str,
     server_url: str,
-    email: str,
+    email: str | None,
     storage_path: Path | str,
     client_kwargs: dict[str, Any],
 ) -> tuple[bool | None, str | None]:
@@ -398,7 +398,7 @@ def _check_ari(
 def renew_if_needed(
     cert_path: Path | str,
     key_path: Path | str,
-    email: str,
+    email: str | None,
     handler: ChallengeHandler,
     days_before_expiry: int = 30,
     challenge_type: ChallengeType = ChallengeType.DNS,
