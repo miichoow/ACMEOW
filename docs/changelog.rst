@@ -3,8 +3,25 @@ Changelog
 
 All notable changes to ACMEOW are documented here.
 
-Unreleased
-----------
+Version 2.0.0
+-------------
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+- Terms of service are no longer agreed to by default (:rfc:`8555`
+  section 7.3). ``create_account()``, ``quick_issue()``, ``issue_batch()`` and
+  ``renew_if_needed()`` take ``terms_agreed=False`` by default, and registering
+  a new account on a CA that publishes terms (``meta.termsOfService``, for
+  example Let's Encrypt) raises ``AcmeConfigurationError`` unless
+  ``terms_agreed=True`` is passed. Loading an existing account does not need
+  it. The terms URL is available as ``AcmeClient.terms_of_service``.
+- ``AcmeClient`` refuses a ``server_url`` that is not ``https``
+  (:rfc:`8555` section 6.1).
+- ``cryptography>=51.0.1`` is now required (was ``>=41.0.0``).
+- DNS-PERSIST-01: ``build_record_value(accounturi=...)`` is now
+  ``accountdigest=`` and ``PersistRecordValue.accounturi`` is now
+  ``accountdigest`` (draft-ietf-acme-dns-persist-04).
 
 Fixed
 ~~~~~
@@ -27,9 +44,7 @@ Fixed
 - DNS-PERSIST-01 follows revision 04 of the draft: the challenge field is
   ``issuerDomainNames``, the record carries ``accountdigest`` (see
   ``compute_account_digest()``) instead of ``accounturi``, and challenges with
-  more than 10 issuer names are refused. **Breaking:**
-  ``build_record_value(accounturi=...)`` is now ``accountdigest=`` and
-  ``PersistRecordValue.accounturi`` is now ``accountdigest``.
+  more than 10 issuer names are refused (see Breaking changes).
 
 Version 1.3.1
 -------------
