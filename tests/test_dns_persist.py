@@ -18,6 +18,7 @@ from acmeow.handlers.dns_persist import (
     ManualDnsPersistHandler,
     PersistRecordValue,
     build_record_value,
+    compute_account_digest,
     parse_record_value,
     select_issuer_domain_name,
     validation_domain_name,
@@ -49,24 +50,33 @@ class TestValidationDomainName:
         assert PERSIST_LABEL == "_validation-persist"
 
 
+DIGEST = "sha-256/abc"
+THUMBPRINT = "T" * 43
+ACCOUNT_URI = "https://ca.example/acct/1"
+
+
+def _digest(domain: str) -> str:
+    return compute_account_digest(domain, THUMBPRINT, ACCOUNT_URI)
+
+
 class TestBuildRecordValue:
     """Tests for build_record_value()."""
 
     def test_minimal_record(self):
-        """Issuer domain name plus the mandatory accounturi."""
-        value = build_record_value("ca.example", "https://ca.example/acct/1")
-        assert value == "ca.example; accounturi=https://ca.example/acct/1"
+        """Issuer domain name plus the mandatory accountdigest."""
+        value = build_record_value("ca.example", DIGEST)
+        assert value == "ca.example; accountdigest=sha-256/abc"
 
     def test_all_parameters(self):
         """Optional policy and persistUntil are appended in order."""
         value = build_record_value(
             "ca.example",
-            "https://ca.example/acct/1",
+            DIGEST,
             policy=WILDCARD_POLICY,
             persist_until=1721952000,
         )
         assert value == (
-            "ca.example; accounturi=https://ca.example/acct/1; "
+            "ca.example; accountdigest=sha-256/abc; "
             "policy=wildcard; persistUntil=1721952000"
         )
 
@@ -74,7 +84,7 @@ class TestBuildRecordValue:
         """Additional parameters are included."""
         value = build_record_value(
             "ca.example",
-            "https://ca.example/acct/1",
+            DIGEST,
             parameters={"validationmethods": "dns-persist-01"},
         )
         assert value.endswith("; validationmethods=dns-persist-01")
@@ -82,21 +92,21 @@ class TestBuildRecordValue:
     def test_persist_until_accepts_datetime(self):
         """A datetime is converted to a UNIX timestamp."""
         moment = datetime(2024, 7, 26, 0, 0, 0, tzinfo=timezone.utc)
-        value = build_record_value("ca.example", "https://ca/1", persist_until=moment)
+        value = build_record_value("ca.example", DIGEST, persist_until=moment)
         assert f"persistUntil={int(moment.timestamp())}" in value
 
     def test_naive_datetime_treated_as_utc(self):
         """A naive datetime is interpreted as UTC rather than local time."""
         naive = datetime(2024, 7, 26, 0, 0, 0)
         aware = datetime(2024, 7, 26, 0, 0, 0, tzinfo=timezone.utc)
-        assert build_record_value("ca.example", "https://ca/1", persist_until=naive) == (
-            build_record_value("ca.example", "https://ca/1", persist_until=aware)
+        assert build_record_value("ca.example", DIGEST, persist_until=naive) == (
+            build_record_value("ca.example", DIGEST, persist_until=aware)
         )
 
-    def test_rejects_semicolon_in_accounturi(self):
+    def test_rejects_semicolon_in_accountdigest(self):
         """A ';' would inject extra parameters into the published record."""
-        with pytest.raises(DnsPersistError, match="accounturi"):
-            build_record_value("ca.example", "https://ca/1; policy=wildcard")
+        with pytest.raises(DnsPersistError, match="accountdigest"):
+            build_record_value("ca.example", "sha-256/abc; policy=wildcard")
 
     def test_rejects_whitespace_in_accounturi(self):
         """Whitespace is outside the issue-value character set."""
@@ -106,34 +116,34 @@ class TestBuildRecordValue:
     def test_rejects_empty_issuer(self):
         """An empty issuer means 'no issuance permitted' in CAA syntax."""
         with pytest.raises(DnsPersistError, match="issuer domain name"):
-            build_record_value("", "https://ca/1")
+            build_record_value("", DIGEST)
 
     def test_rejects_malformed_issuer(self):
         """Issuer domain names must be valid DNS names."""
         with pytest.raises(DnsPersistError, match="issuer domain name"):
-            build_record_value("ca example", "https://ca/1")
+            build_record_value("ca example", DIGEST)
 
     def test_rejects_bad_parameter_tag(self):
         """Parameter tags are alphanumeric per RFC 8659."""
         with pytest.raises(DnsPersistError, match="tag"):
-            build_record_value("ca.example", "https://ca/1", parameters={"bad tag": "x"})
+            build_record_value("ca.example", DIGEST, parameters={"bad tag": "x"})
 
 
 class TestParseRecordValue:
     """Tests for parse_record_value()."""
 
     def test_parses_minimal_record(self):
-        """Issuer and accounturi are extracted."""
-        parsed = parse_record_value("ca.example; accounturi=https://ca.example/acct/1")
+        """Issuer and accountdigest are extracted."""
+        parsed = parse_record_value("ca.example; accountdigest=sha-256/abc")
         assert parsed.issuer_domain_name == "ca.example"
-        assert parsed.accounturi == "https://ca.example/acct/1"
+        assert parsed.accountdigest == DIGEST
         assert parsed.policy is None
         assert parsed.persist_until is None
 
     def test_parses_all_parameters(self):
         """Policy and persistUntil are extracted and typed."""
         parsed = parse_record_value(
-            "ca.example; accounturi=https://ca/1; policy=wildcard; persistUntil=1721952000"
+            "ca.example; accountdigest=sha-256/abc; policy=wildcard; persistUntil=1721952000"
         )
         assert parsed.policy == "wildcard"
         assert parsed.persist_until == 1721952000
@@ -141,40 +151,40 @@ class TestParseRecordValue:
 
     def test_tolerates_extra_whitespace(self):
         """Whitespace around separators is permitted by RFC 8659."""
-        parsed = parse_record_value("  ca.example ;  accounturi = https://ca/1  ")
+        parsed = parse_record_value("  ca.example ;  accountdigest = sha-256/abc  ")
         assert parsed.issuer_domain_name == "ca.example"
-        assert parsed.accounturi == "https://ca/1"
+        assert parsed.accountdigest == DIGEST
 
     def test_tolerates_trailing_semicolon(self):
         """An empty trailing segment is ignored."""
-        parsed = parse_record_value("ca.example; accounturi=https://ca/1;")
-        assert parsed.accounturi == "https://ca/1"
+        parsed = parse_record_value("ca.example; accountdigest=sha-256/abc;")
+        assert parsed.accountdigest == DIGEST
 
     def test_preserves_unknown_parameters(self):
         """Unrecognized parameters survive the round trip."""
-        parsed = parse_record_value("ca.example; accounturi=https://ca/1; future=yes")
+        parsed = parse_record_value("ca.example; accountdigest=sha-256/abc; future=yes")
         assert parsed.parameters == (("future", "yes"),)
 
-    def test_requires_accounturi(self):
-        """accounturi is mandatory for this challenge type."""
-        with pytest.raises(DnsPersistError, match="accounturi"):
+    def test_requires_accountdigest(self):
+        """accountdigest is mandatory for this challenge type."""
+        with pytest.raises(DnsPersistError, match="accountdigest"):
             parse_record_value("ca.example; policy=wildcard")
 
     def test_rejects_parameter_without_value(self):
         """Every parameter must be a tag=value pair."""
         with pytest.raises(DnsPersistError, match="tag=value"):
-            parse_record_value("ca.example; accounturi=https://ca/1; broken")
+            parse_record_value("ca.example; accountdigest=sha-256/abc; broken")
 
     def test_rejects_non_integer_persist_until(self):
         """persistUntil is a UNIX timestamp."""
         with pytest.raises(DnsPersistError, match="persistUntil"):
-            parse_record_value("ca.example; accounturi=https://ca/1; persistUntil=soon")
+            parse_record_value("ca.example; accountdigest=sha-256/abc; persistUntil=soon")
 
     def test_round_trip(self):
         """build -> parse -> str reproduces the original value."""
         value = build_record_value(
             "ca.example",
-            "https://ca.example/acct/1",
+            DIGEST,
             policy=WILDCARD_POLICY,
             persist_until=1721952000,
         )
@@ -186,26 +196,26 @@ class TestPersistRecordValue:
 
     def test_no_persist_until_never_expires(self):
         """Records without persistUntil are open-ended."""
-        record = PersistRecordValue("ca.example", "https://ca/1")
+        record = PersistRecordValue("ca.example", DIGEST)
         assert record.is_expired is False
 
     def test_past_persist_until_is_expired(self):
         """A timestamp in the past marks the record expired."""
         past = datetime.now(timezone.utc) - timedelta(days=1)
-        record = PersistRecordValue("ca.example", "https://ca/1", persist_until=int(past.timestamp()))
+        record = PersistRecordValue("ca.example", DIGEST, persist_until=int(past.timestamp()))
         assert record.is_expired is True
 
     def test_future_persist_until_is_not_expired(self):
         """A timestamp in the future leaves the record valid."""
         future = datetime.now(timezone.utc) + timedelta(days=1)
-        record = PersistRecordValue("ca.example", "https://ca/1", persist_until=int(future.timestamp()))
+        record = PersistRecordValue("ca.example", DIGEST, persist_until=int(future.timestamp()))
         assert record.is_expired is False
 
     def test_allows_wildcard_only_for_wildcard_policy(self):
         """Only policy=wildcard authorizes wildcard issuance."""
-        assert PersistRecordValue("ca.example", "https://ca/1").allows_wildcard is False
+        assert PersistRecordValue("ca.example", DIGEST).allows_wildcard is False
         assert (
-            PersistRecordValue("ca.example", "https://ca/1", policy="wildcard").allows_wildcard
+            PersistRecordValue("ca.example", DIGEST, policy="wildcard").allows_wildcard
             is True
         )
 
@@ -231,7 +241,7 @@ class TestSelectIssuerDomainName:
 
     def test_rejects_empty_list(self):
         """A challenge with no issuer names is unusable."""
-        with pytest.raises(DnsPersistError, match="no issuer-domain-names"):
+        with pytest.raises(DnsPersistError, match="no issuerDomainNames"):
             select_issuer_domain_name([])
 
 
@@ -244,7 +254,7 @@ class TestChallengeModel:
             "url": "https://ca.example/chall/1",
             "status": "pending",
             "accounturi": "https://ca.example/acct/1",
-            "issuer-domain-names": ["ca.example"],
+            "issuerDomainNames": ["ca.example"],
         }
         data.update(overrides)
         return data
@@ -262,7 +272,7 @@ class TestChallengeModel:
     def test_parses_accounturi_and_issuers(self):
         """CA-supplied fields are carried on the model."""
         challenge = Challenge.from_dict(
-            self._challenge_data(**{"issuer-domain-names": ["a.example", "b.example"]})
+            self._challenge_data(**{"issuerDomainNames": ["a.example", "b.example"]})
         )
         assert challenge.accounturi == "https://ca.example/acct/1"
         assert challenge.issuer_domain_names == ("a.example", "b.example")
@@ -270,7 +280,7 @@ class TestChallengeModel:
     def test_missing_issuers_defaults_to_empty(self):
         """A challenge without issuer names parses to an empty tuple."""
         data = self._challenge_data()
-        del data["issuer-domain-names"]
+        del data["issuerDomainNames"]
         assert Challenge.from_dict(data).issuer_domain_names == ()
 
     def test_dns01_challenge_still_has_token(self):
@@ -310,10 +320,10 @@ class TestCallbackDnsPersistHandler:
         create = MagicMock()
         handler = CallbackDnsPersistHandler(create)
 
-        handler.setup("example.com", "_validation-persist.example.com", "ca.example; accounturi=x")
+        handler.setup("example.com", "_validation-persist.example.com", "ca.example; accountdigest=sha-256/x")
 
         create.assert_called_once_with(
-            "example.com", "_validation-persist.example.com", "ca.example; accounturi=x"
+            "example.com", "_validation-persist.example.com", "ca.example; accountdigest=sha-256/x"
         )
 
     def test_cleanup_keeps_record_by_default(self):
@@ -358,11 +368,11 @@ class TestManualDnsPersistHandler:
         """The operator is shown the record to publish."""
         handler = ManualDnsPersistHandler(prompt=False)
 
-        handler.setup("example.com", "_validation-persist.example.com", "ca.example; accounturi=x")
+        handler.setup("example.com", "_validation-persist.example.com", "ca.example; accountdigest=sha-256/x")
 
         out = capsys.readouterr().out
         assert "_validation-persist.example.com" in out
-        assert "ca.example; accounturi=x" in out
+        assert "ca.example; accountdigest=sha-256/x" in out
 
     def test_cleanup_is_noop(self):
         """Manual records are left in place."""
@@ -387,12 +397,12 @@ class TestDnsProviderPersistHandler:
         provider = self._provider()
         handler = DnsProviderPersistHandler(provider)
 
-        handler.setup("example.com", "_validation-persist.example.com", "ca.example; accounturi=x")
+        handler.setup("example.com", "_validation-persist.example.com", "ca.example; accountdigest=sha-256/x")
 
         provider.create_record.assert_called_once_with(
             domain="example.com",
             name="_validation-persist.example.com",
-            value="ca.example; accounturi=x",
+            value="ca.example; accountdigest=sha-256/x",
             ttl=3600,
         )
 
@@ -572,7 +582,7 @@ class TestVerifyPersistPropagation:
         monkeypatch.setattr(client_module, "DnsVerifier", MagicMock(return_value=verifier))
         client = self._client()
 
-        value = "ca.example; accounturi=https://ca.example/acct/1"
+        value = "ca.example; accountdigest=sha-256/abc"
         client._verify_persist_propagation(
             [("example.com", "_validation-persist.example.com", value)], 45
         )
@@ -666,6 +676,7 @@ class TestCompleteDnsPersistChallenges:
 
         account = MagicMock()
         account.uri = account_uri
+        account.thumbprint = THUMBPRINT
         client._account = account
         client._dns_config = None
 
@@ -677,8 +688,7 @@ class TestCompleteDnsPersistChallenges:
                 "type": "dns-persist-01",
                 "url": f"https://ca.example/chall/{index}",
                 "status": "pending",
-                "accounturi": "https://ca.example/acct/1",
-                "issuer-domain-names": ["a.example", "b.example"],
+                "issuerDomainNames": ["a.example", "b.example"],
             }
             data.update(challenge_overrides)
             authorizations.append(
@@ -717,7 +727,7 @@ class TestCompleteDnsPersistChallenges:
             (
                 "example.com",
                 "_validation-persist.example.com",
-                "a.example; accounturi=https://ca.example/acct/1",
+                f"a.example; accountdigest={_digest('example.com')}",
             )
         ]
         client._respond_to_challenge.assert_called_once_with(
@@ -813,14 +823,27 @@ class TestCompleteDnsPersistChallenges:
 
         assert "persistUntil=1721952000" in handler.published[0][2]
 
-    def test_falls_back_to_account_uri(self):
-        """If the CA omits accounturi, the client's own account URI is used."""
-        client = self._client(["example.com"], accounturi=None)
+    def test_digest_is_bound_to_domain_and_account(self):
+        """Draft 04 s4.1: the digest covers the domain, key thumbprint and account URL."""
+        client = self._client(["example.com", "other.example"])
         handler = RecordingHandler()
 
         client.complete_dns_persist_challenges(handler)
 
-        assert "accounturi=https://ca.example/acct/1" in handler.published[0][2]
+        values = {name: value for _, name, value in handler.published}
+        for domain in ("example.com", "other.example"):
+            record = parse_record_value(values[f"_validation-persist.{domain}"])
+            assert record.accountdigest == _digest(domain)
+        assert _digest("example.com") != _digest("other.example")
+
+    def test_challenge_without_account_url_field_is_fine(self):
+        """Revision 04 sends no accounturi; the client uses its own account."""
+        client = self._client(["example.com"])
+        handler = RecordingHandler()
+
+        client.complete_dns_persist_challenges(handler)
+
+        assert "accounturi" not in handler.published[0][2]
 
     def test_multiple_domains(self):
         """Every pending authorization gets a record."""

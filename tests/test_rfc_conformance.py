@@ -647,7 +647,7 @@ class TestOptionalContact:
 
 
 class TestIssueValueGrammar:
-    URI = "https://ca.example/acct/1"
+    URI = "sha-256/abc"  # an accountdigest value
 
     def test_hyphenated_parameter_tag_is_accepted(self) -> None:
         value = build_record_value("ca.example", self.URI, parameters={"x-y": "z"})
@@ -661,14 +661,14 @@ class TestIssueValueGrammar:
 
     def test_empty_parameter_value_is_allowed_by_the_grammar(self) -> None:
         """value = *(%x21-3A / %x3C-7E) can be empty."""
-        parsed = parse_record_value(f"ca.example; accounturi={self.URI}; foo=")
+        parsed = parse_record_value(f"ca.example; accountdigest={self.URI}; foo=")
         assert parsed.parameters == (("foo", ""),)
         assert build_record_value("ca.example", self.URI, parameters={"foo": ""}).endswith("foo=")
 
-    def test_accounturi_is_still_mandatory_and_non_empty(self) -> None:
-        with pytest.raises(DnsPersistError, match="accounturi"):
-            parse_record_value("ca.example; accounturi=")
-        with pytest.raises(DnsPersistError, match="accounturi"):
+    def test_accountdigest_is_still_mandatory_and_non_empty(self) -> None:
+        with pytest.raises(DnsPersistError, match="accountdigest"):
+            parse_record_value("ca.example; accountdigest=")
+        with pytest.raises(DnsPersistError, match="accountdigest"):
             build_record_value("ca.example", "")
 
     @pytest.mark.parametrize("issuer", ["ca.example.", "ca..example", "-ca.example", "ca-.example", "."])
@@ -676,7 +676,7 @@ class TestIssueValueGrammar:
         with pytest.raises(DnsPersistError, match="issuer"):
             build_record_value(issuer, self.URI)
         with pytest.raises(DnsPersistError, match="issuer"):
-            parse_record_value(f"{issuer}; accounturi={self.URI}")
+            parse_record_value(f"{issuer}; accountdigest={self.URI}")
 
     @pytest.mark.parametrize("issuer", ["ca.example", "letsencrypt.org", "a--b.example", "1.example", "x"])
     def test_issuer_inside_the_grammar_is_accepted(self, issuer: str) -> None:
@@ -1098,3 +1098,121 @@ class TestIpIdentifierRenewal:
             quick_issue(value, None, MagicMock(), storage_path=tmp_path)
         identifiers = client.create_order.call_args.args[0]
         assert [i.type.value for i in identifiers] == [kind]
+
+
+# --------------------------------------------------------------------------
+# draft-ietf-acme-dns-persist-04 sections 3.1 and 4.1
+# --------------------------------------------------------------------------
+
+
+class TestDnsPersistDraft04:
+    THUMB = "A" * 43
+    ACCOUNT = "https://ca.example/acct/1"
+
+    def test_challenge_reads_issuer_domain_names_field(self) -> None:
+        """Draft s3.1: the challenge field is ``issuerDomainNames``."""
+        from acmeow.models.challenge import Challenge
+
+        challenge = Challenge.from_dict(
+            {
+                "type": "dns-persist-01",
+                "url": "https://ca.example/chall/1",
+                "status": "pending",
+                "issuerDomainNames": ["ca.example", "ca2.example"],
+            }
+        )
+        assert challenge.issuer_domain_names == ("ca.example", "ca2.example")
+
+    def test_account_digest_matches_the_specified_preimage(self) -> None:
+        """Draft s4.1 item 3: H(length || domain || key || account_URL), base64url."""
+        import base64
+        import hashlib
+
+        from acmeow.handlers.dns_persist import compute_account_digest
+
+        preimage = bytes([11]) + b"example.com" + self.THUMB.encode() + self.ACCOUNT.encode()
+        expected = base64.urlsafe_b64encode(hashlib.sha256(preimage).digest()).rstrip(b"=")
+        digest = compute_account_digest("example.com", self.THUMB, self.ACCOUNT)
+        assert digest == f"sha-256/{expected.decode()}"
+
+    @pytest.mark.parametrize("domain", ["*.Example.COM", "example.com.", "EXAMPLE.com"])
+    def test_account_digest_normalizes_the_domain(self, domain: str) -> None:
+        """Draft s4.1: lowercase, no trailing dot; a wildcard hashes its base domain."""
+        from acmeow.handlers.dns_persist import compute_account_digest
+
+        assert compute_account_digest(domain, self.THUMB, self.ACCOUNT) == compute_account_digest(
+            "example.com", self.THUMB, self.ACCOUNT
+        )
+
+    def test_account_digest_is_domain_specific(self) -> None:
+        from acmeow.handlers.dns_persist import compute_account_digest
+
+        assert compute_account_digest("a.example", self.THUMB, self.ACCOUNT) != (
+            compute_account_digest("b.example", self.THUMB, self.ACCOUNT)
+        )
+
+    def test_account_digest_rejects_a_bad_thumbprint_or_algorithm(self) -> None:
+        from acmeow.handlers.dns_persist import compute_account_digest
+
+        with pytest.raises(DnsPersistError):
+            compute_account_digest("example.com", "short", self.ACCOUNT)
+        with pytest.raises(DnsPersistError):
+            compute_account_digest("example.com", self.THUMB, self.ACCOUNT, algorithm="md5")
+
+    def test_published_record_carries_accountdigest_not_accounturi(self) -> None:
+        from acmeow.handlers.dns_persist import compute_account_digest
+
+        digest = compute_account_digest("example.com", self.THUMB, self.ACCOUNT)
+        value = build_record_value("ca.example", digest)
+        assert value == f"ca.example; accountdigest={digest}"
+        assert "accounturi" not in value
+
+    def test_accounturi_makes_a_record_malformed(self) -> None:
+        """Draft s4.1 item 1: a record with accounturi MUST be rejected."""
+        with pytest.raises(DnsPersistError, match="accounturi"):
+            parse_record_value("ca.example; accountdigest=sha-256/abc; accounturi=https://x/1")
+        with pytest.raises(DnsPersistError, match="accounturi"):
+            parse_record_value("ca.example; AccountURI=https://x/1")
+        with pytest.raises(DnsPersistError, match="Parameter"):
+            build_record_value("ca.example", "sha-256/abc", parameters={"accounturi": "x"})
+
+    @pytest.mark.parametrize(
+        "record",
+        [
+            "ca.example; accountdigest=sha-256/a; accountdigest=sha-256/b",
+            "ca.example; accountdigest=sha-256/a; AccountDigest=sha-256/a",
+            "ca.example; accountdigest=sha-256/a; policy=wildcard; POLICY=wildcard",
+            "ca.example; accountdigest=sha-256/a; persistUntil=1; persistuntil=2",
+        ],
+    )
+    def test_recognized_parameter_may_occur_only_once(self, record: str) -> None:
+        with pytest.raises(DnsPersistError, match="more than once"):
+            parse_record_value(record)
+
+    def test_parameter_names_and_policy_value_are_case_insensitive(self) -> None:
+        parsed = parse_record_value(
+            "ca.example; ACCOUNTDIGEST=sha-256/abc; Policy=WILDCARD; PERSISTUNTIL=5"
+        )
+        assert parsed.accountdigest == "sha-256/abc"
+        assert parsed.allows_wildcard
+        assert parsed.persist_until == 5
+
+    @pytest.mark.parametrize("value", ["-1", "+5", "1.5", "", "9223372036854775808", "٣"])
+    def test_persist_until_must_be_digits_within_int64(self, value: str) -> None:
+        with pytest.raises(DnsPersistError, match="persistUntil"):
+            parse_record_value(f"ca.example; accountdigest=sha-256/abc; persistUntil={value}")
+
+    def test_more_than_ten_issuer_domain_names_is_malformed(self) -> None:
+        from acmeow.handlers.dns_persist import select_issuer_domain_name
+
+        names = [f"ca{i}.example" for i in range(11)]
+        with pytest.raises(DnsPersistError, match="maximum"):
+            select_issuer_domain_name(names)
+        assert select_issuer_domain_name(names[:10]) == "ca0.example"
+
+    @pytest.mark.parametrize("name", ["CA.example", "ca.example.", "cä.example", "a" * 254])
+    def test_issuer_domain_names_must_be_lowercase_a_labels(self, name: str) -> None:
+        from acmeow.handlers.dns_persist import select_issuer_domain_name
+
+        with pytest.raises(DnsPersistError, match="Malformed"):
+            select_issuer_domain_name([name])

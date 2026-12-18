@@ -1,15 +1,15 @@
 """DNS-PERSIST-01 challenge handlers.
 
 Implements the persistent DNS validation method defined by
-draft-ietf-acme-dns-persist.
+draft-ietf-acme-dns-persist (revision 04).
 
 Unlike DNS-01, this method does not use a per-challenge token or key
 authorization. The client publishes a long-lived TXT record at
 ``_validation-persist.<domain>`` whose value follows the ``issue-value``
 syntax of RFC 8659 (the CAA record format) and binds an Issuer Domain Name
-to the validating ACME account::
+to the validating ACME account through an ``accountdigest`` parameter::
 
-    _validation-persist.example.com. IN TXT "ca.example; accounturi=https://ca.example/acct/1"
+    _validation-persist.example.com. IN TXT "ca.example; accountdigest=sha-256/Kq3..."
 
 Because the record authorizes future issuance, it is **not** removed after
 validation by default. Removing it would defeat the purpose of the method.
@@ -17,6 +17,8 @@ validation by default. Removing it would defeat the purpose of the method.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
 import re
 from abc import ABC, abstractmethod
@@ -28,6 +30,16 @@ logger = logging.getLogger(__name__)
 
 PERSIST_LABEL = "_validation-persist"
 """DNS label prepended to the domain to form the Validation Domain Name."""
+
+ACCOUNT_DIGEST_ALGORITHM = "sha-256"
+"""Hash Name String (RFC 6920) every client and CA must support."""
+
+MAX_ISSUER_DOMAIN_NAMES = 10
+"""Draft section 3.1: a challenge offering more Issuer Domain Names is malformed."""
+
+_MAX_ISSUER_NAME_LENGTH = 253  # draft section 3.1
+
+_THUMBPRINT_LENGTH = 43  # base64url SHA-256 JWK thumbprint (RFC 7638)
 
 WILDCARD_POLICY = "wildcard"
 """``policy`` parameter value that extends authorization to wildcard names."""
@@ -46,6 +58,13 @@ _VALUE_RE = re.compile(r"[\x21-\x3A\x3C-\x7E]*")
 # rejected here -- ";" alone means "no issuer permitted" in CAA, which is never
 # a valid dns-persist-01 record. A trailing dot is not part of the grammar.
 _ISSUER_RE = re.compile(rf"{_LABEL_PATTERN}(?:\.{_LABEL_PATTERN})*")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]+")
+# <hash-alg>/<base64url-digest>; the hash name is lowercase letters, digits, "-".
+_DIGEST_RE = re.compile(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9_-]+")
+# Parameter names the CA recognizes (compared ASCII case-insensitively) or refuses.
+_RECOGNIZED_TAGS = frozenset({"accountdigest", "policy", "persistuntil"})
+_RESERVED_TAGS = _RECOGNIZED_TAGS | {"accounturi"}
+_MAX_PERSIST_UNTIL = 2**63 - 1  # draft section 4.1 item 5
 _MAX_LABEL_LENGTH = 63  # RFC 1035: DNS labels are at most 63 octets
 
 
@@ -66,7 +85,8 @@ class PersistRecordValue:
 
     Attributes:
         issuer_domain_name: The Issuer Domain Name authorized by this record.
-        accounturi: URI of the ACME account authorized to request issuance.
+        accountdigest: ``<hash-alg>/<base64url-digest>`` binding the record to
+            the ACME account (see :func:`compute_account_digest`).
         policy: Optional ``policy`` parameter (e.g. ``"wildcard"``).
         persist_until: Optional expiry as a UNIX timestamp, after which the
             record should no longer be honoured.
@@ -74,7 +94,7 @@ class PersistRecordValue:
     """
 
     issuer_domain_name: str
-    accounturi: str
+    accountdigest: str
     policy: str | None = None
     persist_until: int | None = None
     parameters: tuple[tuple[str, str], ...] = ()
@@ -82,7 +102,8 @@ class PersistRecordValue:
     @property
     def allows_wildcard(self) -> bool:
         """Whether this record authorizes wildcard issuance."""
-        return self.policy == WILDCARD_POLICY
+        # Draft section 4.1 item 4: the policy value is case-insensitive.
+        return self.policy is not None and self.policy.lower() == WILDCARD_POLICY
 
     @property
     def is_expired(self) -> bool:
@@ -96,7 +117,7 @@ class PersistRecordValue:
 
     def __str__(self) -> str:
         """Render the record value in RFC 8659 issue-value syntax."""
-        parts = [self.issuer_domain_name, f"accounturi={self.accounturi}"]
+        parts = [self.issuer_domain_name, f"accountdigest={self.accountdigest}"]
         if self.policy is not None:
             parts.append(f"policy={self.policy}")
         if self.persist_until is not None:
@@ -128,9 +149,65 @@ def validation_domain_name(domain: str) -> str:
     return f"{PERSIST_LABEL}.{base}"
 
 
+def _digest_domain_name(domain: str) -> str:
+    """Normalize a domain to the form hashed into the accountdigest.
+
+    Draft section 4.1 item 3: lowercase ASCII presentation form with A-labels
+    and no trailing dot. A ``*.`` wildcard prefix is dropped, since the record
+    lives at the base domain's Validation Domain Name.
+    """
+    name = domain.removeprefix("*.").rstrip(".")
+    try:
+        name = name.encode("idna").decode("ascii")
+    except UnicodeError:
+        raise DnsPersistError(f"Invalid domain name: {domain!r}") from None
+    name = name.lower()
+    if not name or len(name) > _MAX_ISSUER_NAME_LENGTH:
+        raise DnsPersistError(f"Invalid domain name: {domain!r}")
+    return name
+
+
+def compute_account_digest(
+    domain: str,
+    account_thumbprint: str,
+    account_url: str,
+    algorithm: str = ACCOUNT_DIGEST_ALGORITHM,
+) -> str:
+    """Compute the ``accountdigest`` value (draft section 4.1 item 3).
+
+    The digest is ``H(length_of_domain || domain_name || key || account_URL)``,
+    base64url-encoded without padding and prefixed with the hash name.
+
+    Args:
+        domain: The FQDN being validated (a ``*.`` prefix is ignored).
+        account_thumbprint: The account key's base64url SHA-256 JWK thumbprint
+            (RFC 7638), the 43-character string used in key authorizations.
+        account_url: The ACME account URL.
+        algorithm: Hash Name String. Only ``sha-256``, the one every CA must
+            accept, is supported.
+
+    Returns:
+        The value, e.g. ``"sha-256/Kq3..."``.
+
+    Raises:
+        DnsPersistError: If an input is malformed or the algorithm unsupported.
+    """
+    if algorithm != ACCOUNT_DIGEST_ALGORITHM:
+        raise DnsPersistError(f"Unsupported accountdigest algorithm: {algorithm!r}")
+    if len(account_thumbprint) != _THUMBPRINT_LENGTH or not _TOKEN_RE.fullmatch(account_thumbprint):
+        raise DnsPersistError("account_thumbprint must be a 43-character base64url SHA-256 thumbprint")
+    if not account_url or not account_url.isascii():
+        raise DnsPersistError(f"Invalid account URL: {account_url!r}")
+
+    name = _digest_domain_name(domain).encode("ascii")
+    preimage = bytes([len(name)]) + name + account_thumbprint.encode("ascii") + account_url.encode("ascii")
+    digest = base64.urlsafe_b64encode(hashlib.sha256(preimage).digest()).rstrip(b"=")
+    return f"{algorithm}/{digest.decode('ascii')}"
+
+
 def build_record_value(
     issuer_domain_name: str,
-    accounturi: str,
+    accountdigest: str,
     policy: str | None = None,
     persist_until: int | datetime | None = None,
     parameters: dict[str, str] | None = None,
@@ -141,32 +218,34 @@ def build_record_value(
 
     Args:
         issuer_domain_name: An Issuer Domain Name from the challenge's
-            ``issuer-domain-names`` list.
-        accounturi: The challenge's ``accounturi`` value.
+            ``issuerDomainNames`` list.
+        accountdigest: The value from :func:`compute_account_digest`.
         policy: Optional policy, e.g. :data:`WILDCARD_POLICY`.
         persist_until: Optional expiry, as a UNIX timestamp or a datetime.
             Naive datetimes are interpreted as UTC.
-        parameters: Optional additional parameters.
+        parameters: Optional additional parameters. ``accounturi`` is refused:
+            the CA must reject a record carrying it (draft section 4.1).
 
     Returns:
-        The record value, e.g. ``"ca.example; accounturi=https://ca.example/acct/1"``.
+        The record value, e.g. ``"ca.example; accountdigest=sha-256/Kq3..."``.
 
     Raises:
         DnsPersistError: If any component is not representable in issue-value
-            syntax. Both ``issuer_domain_name`` and ``accounturi`` originate
-            from the CA, so they are validated rather than trusted: a value
-            containing ``";"`` would otherwise inject extra parameters into
-            the published record.
+            syntax. The issuer domain name originates from the CA, so it is
+            validated rather than trusted: a value containing ``";"`` would
+            otherwise inject extra parameters into the published record.
     """
     if not _is_valid_issuer(issuer_domain_name):
         raise DnsPersistError(
             f"Invalid issuer domain name: {issuer_domain_name!r}"
         )
 
-    if not accounturi:
-        raise DnsPersistError("accounturi must not be empty")
+    if not _DIGEST_RE.fullmatch(accountdigest):
+        raise DnsPersistError(
+            f"accountdigest must look like <hash-alg>/<base64url-digest>: {accountdigest!r}"
+        )
 
-    parts = [issuer_domain_name, f"accounturi={_check_value('accounturi', accounturi)}"]
+    parts = [issuer_domain_name, f"accountdigest={accountdigest}"]
 
     if policy is not None:
         parts.append(f"policy={_check_value('policy', policy)}")
@@ -177,6 +256,8 @@ def build_record_value(
     for tag, value in (parameters or {}).items():
         if not _TAG_RE.fullmatch(tag):
             raise DnsPersistError(f"Invalid parameter tag: {tag!r}")
+        if tag.lower() in _RESERVED_TAGS:
+            raise DnsPersistError(f"Parameter {tag!r} is set through its own argument or is refused")
         parts.append(f"{tag}={_check_value(tag, value)}")
 
     return "; ".join(parts)
@@ -192,11 +273,12 @@ def parse_record_value(value: str) -> PersistRecordValue:
         The parsed record.
 
     Raises:
-        DnsPersistError: If the value is not a well-formed issue-value or is
-            missing the mandatory ``accounturi`` parameter.
+        DnsPersistError: If the value is not a well-formed issue-value, is
+            missing the mandatory ``accountdigest`` parameter, repeats a
+            recognized parameter or carries ``accounturi``.
 
     Example:
-        >>> parsed = parse_record_value("ca.example; accounturi=https://ca.example/a/1")
+        >>> parsed = parse_record_value("ca.example; accountdigest=sha-256/abc")
         >>> parsed.issuer_domain_name
         'ca.example'
     """
@@ -206,10 +288,11 @@ def parse_record_value(value: str) -> PersistRecordValue:
     if not _is_valid_issuer(issuer):
         raise DnsPersistError(f"Invalid issuer domain name: {issuer!r}")
 
-    accounturi: str | None = None
+    accountdigest: str | None = None
     policy: str | None = None
     persist_until: int | None = None
     extra: list[tuple[str, str]] = []
+    seen: set[str] = set()
 
     for segment in segments[1:]:
         segment = segment.strip()
@@ -226,26 +309,38 @@ def parse_record_value(value: str) -> PersistRecordValue:
         if not _TAG_RE.fullmatch(tag):
             raise DnsPersistError(f"Invalid parameter tag: {tag!r}")
 
-        if tag == "accounturi":
-            accounturi = _check_value(tag, raw)
-        elif tag == "policy":
+        # Draft section 4.1 item 1: names are matched ASCII case-insensitively,
+        # a recognized parameter may occur only once, and accounturi (used by
+        # earlier revisions) makes the record malformed.
+        name = tag.lower()
+        if name == "accounturi":
+            raise DnsPersistError(
+                "accounturi is not allowed: use accountdigest (draft-ietf-acme-dns-persist-04)"
+            )
+        if name in _RECOGNIZED_TAGS:
+            if name in seen:
+                raise DnsPersistError(f"Parameter {tag!r} occurs more than once")
+            seen.add(name)
+
+        if name == "accountdigest":
+            accountdigest = _check_value(tag, raw)
+        elif name == "policy":
             policy = _check_value(tag, raw)
-        elif tag == "persistUntil":
-            try:
-                persist_until = int(raw)
-            except ValueError:
+        elif name == "persistuntil":
+            if not (raw.isascii() and raw.isdigit()) or int(raw) > _MAX_PERSIST_UNTIL:
                 raise DnsPersistError(
-                    f"persistUntil is not an integer timestamp: {raw!r}"
-                ) from None
+                    f"persistUntil is not a valid integer timestamp: {raw!r}"
+                )
+            persist_until = int(raw)
         else:
             extra.append((tag, _check_value(tag, raw)))
 
-    if not accounturi:
-        raise DnsPersistError("Record is missing the mandatory accounturi parameter")
+    if not accountdigest or not _DIGEST_RE.fullmatch(accountdigest):
+        raise DnsPersistError("Record is missing a valid mandatory accountdigest parameter")
 
     return PersistRecordValue(
         issuer_domain_name=issuer,
-        accounturi=accounturi,
+        accountdigest=accountdigest,
         policy=policy,
         persist_until=persist_until,
         parameters=tuple(extra),
@@ -266,13 +361,29 @@ def select_issuer_domain_name(
         ``preferred`` when the CA offers it, otherwise the first offered name.
 
     Raises:
-        DnsPersistError: If the CA offered no names, or if ``preferred`` was
+        DnsPersistError: If the CA offered no names, more than 10, a malformed
+            name, or if ``preferred`` was
             given but is not among them. Publishing a name the CA did not
             offer would fail validation, so this is reported rather than
             silently falling back.
     """
+    # Draft section 3.1: an empty array, more than 10 entries, or an entry that
+    # is not a lowercase A-label without trailing dot makes the challenge malformed.
     if not issuer_domain_names:
-        raise DnsPersistError("Challenge offered no issuer-domain-names")
+        raise DnsPersistError("Challenge offered no issuerDomainNames")
+    if len(issuer_domain_names) > MAX_ISSUER_DOMAIN_NAMES:
+        raise DnsPersistError(
+            f"Challenge offered {len(issuer_domain_names)} issuerDomainNames; "
+            f"the maximum is {MAX_ISSUER_DOMAIN_NAMES}"
+        )
+    for name in issuer_domain_names:
+        if (
+            not name.isascii()
+            or name != name.lower()
+            or len(name) > _MAX_ISSUER_NAME_LENGTH
+            or not _is_valid_issuer(name)
+        ):
+            raise DnsPersistError(f"Malformed issuer domain name: {name!r}")
 
     if preferred is None:
         return issuer_domain_names[0]

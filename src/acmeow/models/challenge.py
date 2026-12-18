@@ -27,8 +27,8 @@ class Challenge:
             types that do not use one, such as DNS-PERSIST-01.
         validated: Timestamp when the challenge was validated (if valid).
         error: Error details if the challenge failed.
-        accounturi: DNS-PERSIST-01 only. URI identifying the ACME account that
-            must appear in the ``accounturi`` parameter of the TXT record.
+        accounturi: Legacy DNS-PERSIST-01 field from earlier draft revisions.
+            Revision 04 no longer sends it and the client ignores it.
         issuer_domain_names: DNS-PERSIST-01 only. Issuer Domain Names the CA
             will accept; the client picks one for the record's issue-value.
         raw_type: The challenge type exactly as the server sent it. For a type
@@ -80,7 +80,11 @@ class Challenge:
             validated=data.get("validated"),
             error=data.get("error"),
             accounturi=data.get("accounturi"),
-            issuer_domain_names=tuple(data.get("issuer-domain-names", ())),
+            # draft-ietf-acme-dns-persist-04 names the field "issuerDomainNames";
+            # earlier revisions used "issuer-domain-names".
+            issuer_domain_names=tuple(
+                data.get("issuerDomainNames", data.get("issuer-domain-names", ()))
+            ),
             raw_type=challenge_type,
         )
 

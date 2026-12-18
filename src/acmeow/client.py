@@ -60,6 +60,7 @@ from acmeow.handlers.dns_persist import (
     WILDCARD_POLICY,
     DnsPersistHandler,
     build_record_value,
+    compute_account_digest,
     select_issuer_domain_name,
     validation_domain_name,
 )
@@ -116,7 +117,6 @@ class _PersistPlan:
 
     domain: str
     issuer: str
-    accounturi: str
     wildcard: bool
 
 
@@ -904,15 +904,6 @@ class AcmeClient:
                         "No dns-persist-01 challenge available",
                     )
 
-                # The draft has the CA supply accounturi in the challenge, but
-                # Let's Encrypt omits it, so fall back to our own account URI.
-                accounturi = challenge.accounturi or self._account.uri
-                if not accounturi:
-                    raise AcmeAuthorizationError(
-                        auth.domain,
-                        "No accounturi available for dns-persist-01 record",
-                    )
-
                 issuer = select_issuer_domain_name(
                     challenge.issuer_domain_names, preferred_issuer
                 )
@@ -929,16 +920,21 @@ class AcmeClient:
                     plans[record_name] = _PersistPlan(
                         domain=auth.domain.removeprefix("*."),
                         issuer=issuer,
-                        accounturi=accounturi,
                         wildcard=is_wildcard,
                     )
                 else:
                     plan.wildcard = plan.wildcard or is_wildcard
 
             for record_name, plan in plans.items():
+                # Draft section 4.1 item 3: bind the record to this account
+                # (key thumbprint and URL) and to the domain it is published for.
+                if not self._account.uri:
+                    raise AcmeAuthenticationError("Account not created")
                 record_value = build_record_value(
                     issuer_domain_name=plan.issuer,
-                    accounturi=plan.accounturi,
+                    accountdigest=compute_account_digest(
+                        plan.domain, self._account.thumbprint, self._account.uri
+                    ),
                     policy=WILDCARD_POLICY if plan.wildcard else None,
                     persist_until=persist_until,
                 )

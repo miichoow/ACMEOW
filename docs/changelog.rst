@@ -3,6 +3,34 @@ Changelog
 
 All notable changes to ACMEOW are documented here.
 
+Unreleased
+----------
+
+Fixed
+~~~~~
+
+- Account contacts with ``hfields`` or several addresses are refused
+  (:rfc:`8555` section 7.3).
+- ``common_name`` must be one of the order's identifiers (:rfc:`8555` section 7.4).
+- ``revoke_certificate()`` converts PEM given as ``bytes`` to DER (:rfc:`8555`
+  section 7.6).
+- A renewal window whose end equals its start is invalid, and RenewalInfo is
+  never fetched for an expired certificate (:rfc:`9773` sections 4.2 and 4.3).
+- A ``Retry-After`` longer than the retry ``max_delay`` is no longer cut short:
+  the error is raised instead of resending early, and polling follows the
+  server's interval up to ten minutes (:rfc:`8555` sections 6.6 and 7.5.1).
+- Requests carry a ``User-Agent`` naming acmeow and an ``Accept-Language``
+  header, and a non-HTTPS directory URL is refused (:rfc:`8555` section 6.1).
+- Internationalized DNS names are sent as A-labels (:rfc:`8555` sections 5 and 7.1.4).
+- ``renew_if_needed()``, ``quick_issue()`` and ``issue_batch()`` keep IP
+  addresses as ``ip`` identifiers (:rfc:`8738` section 3).
+- DNS-PERSIST-01 follows revision 04 of the draft: the challenge field is
+  ``issuerDomainNames``, the record carries ``accountdigest`` (see
+  ``compute_account_digest()``) instead of ``accounturi``, and challenges with
+  more than 10 issuer names are refused. **Breaking:**
+  ``build_record_value(accounturi=...)`` is now ``accountdigest=`` and
+  ``PersistRecordValue.accounturi`` is now ``accountdigest``.
+
 Version 1.3.1
 -------------
 

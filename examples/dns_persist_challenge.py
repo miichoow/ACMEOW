@@ -70,14 +70,14 @@ def upsert_txt_record(domain: str, record_name: str, record_value: str) -> None:
         domain: The domain being validated (e.g., "example.com").
         record_name: Full record name (e.g., "_validation-persist.example.com").
         record_value: The issue-value formatted TXT record value, e.g.
-            "ca.example; accounturi=https://ca.example/acct/1".
+            "ca.example; accountdigest=sha-256/Kq3XvT0cYb8Zl1mWnP4uRjHs9AeFdGoIyN2tBxCw6Qk".
     """
     print(f"    Publish TXT: {record_name} = {record_value}")
 
     # Show what the CA will read back out of the record.
     parsed = parse_record_value(record_value)
     print(f"      issuer:     {parsed.issuer_domain_name}")
-    print(f"      accounturi: {parsed.accounturi}")
+    print(f"      digest:     {parsed.accountdigest}")
     if parsed.allows_wildcard:
         print("      wildcard:   authorized")
 

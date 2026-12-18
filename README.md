@@ -179,14 +179,14 @@ DNS-PERSIST-01 proves domain control with a **long-lived** TXT record at `_valid
 
 > **Warning:** Defined by [draft-ietf-acme-dns-persist](https://datatracker.ietf.org/doc/draft-ietf-acme-dns-persist/), an Internet-Draft that is **not yet an RFC**, so the record format may still change. Let's Encrypt **staging** offers it (verified July 2026); production and other CAs are unverified — check with `auth.get_dns_persist_challenge()`, which returns `None` when the CA does not offer it.
 
-Unlike DNS-01, this method uses no token and no key authorization. The record value binds an Issuer Domain Name to your account URI using RFC 8659 `issue-value` syntax, so it has its own handler interface and client method:
+Unlike DNS-01, this method uses no token and no key authorization. The record value binds an Issuer Domain Name to your account through an `accountdigest` (draft revision 04) using RFC 8659 `issue-value` syntax, so it has its own handler interface and client method:
 
 ```python
 from acmeow import CallbackDnsPersistHandler
 
 def upsert_txt(domain: str, record_name: str, value: str) -> None:
     # record_name: "_validation-persist.example.com"
-    # value: "ca.example; accounturi=https://ca.example/acct/1"
+    # value: "ca.example; accountdigest=sha-256/Kq3XvT0cYb8Zl1mWnP4uRjHs9AeFdGoIyN2tBxCw6Qk"
     your_dns_api.upsert_record(record_name, "TXT", value)
 
 handler = CallbackDnsPersistHandler(upsert_txt)

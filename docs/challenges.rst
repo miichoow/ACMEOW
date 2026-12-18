@@ -194,14 +194,17 @@ The two DNS methods are not variations on each other:
 * The record lives at ``_validation-persist.example.com``, not
   ``_acme-challenge.example.com``.
 * There is **no token and no key authorization**. The record value instead
-  binds an *Issuer Domain Name* to your ACME account URI, using the
-  ``issue-value`` syntax of :rfc:`8659` (the CAA record format).
+  binds an *Issuer Domain Name* to your ACME account through an
+  ``accountdigest`` (a SHA-256 digest of the domain, your account key
+  thumbprint and your account URL), using the ``issue-value`` syntax of
+  :rfc:`8659` (the CAA record format). This follows revision 04 of the draft;
+  the ``accounturi`` parameter of earlier revisions is rejected by CAs.
 * The record is **not deleted** after validation. Removing it would defeat
   the purpose of the method.
 
 A published record looks like this::
 
-   _validation-persist.example.com. IN TXT "ca.example; accounturi=https://ca.example/acct/1"
+   _validation-persist.example.com. IN TXT "ca.example; accountdigest=sha-256/Kq3XvT0cYb8Zl1mWnP4uRjHs9AeFdGoIyN2tBxCw6Qk"
 
 Because the response has a different shape, DNS-PERSIST-01 uses its own
 handler interface (``DnsPersistHandler``) and its own client method
@@ -216,7 +219,7 @@ Using CallbackDnsPersistHandler
 
    def upsert_txt(domain: str, record_name: str, value: str) -> None:
        # record_name: "_validation-persist.example.com"
-       # value: "ca.example; accounturi=https://ca.example/acct/1"
+       # value: "ca.example; accountdigest=sha-256/Kq3XvT0cYb8Zl1mWnP4uRjHs9AeFdGoIyN2tBxCw6Qk"
        # Treat this as an upsert -- a record may already exist from last time.
        your_dns_api.upsert_record(record_name, "TXT", value)
 
@@ -278,12 +281,13 @@ ACMEOW keys off that flag. An order covering both ``example.com`` and
 validation name; ACMEOW merges them into a **single** record carrying
 ``policy=wildcard``, and answers both challenges::
 
-   _validation-persist.example.com. IN TXT "ca.example; accounturi=https://ca.example/acct/1; policy=wildcard"
+   _validation-persist.example.com. IN TXT "ca.example; accountdigest=sha-256/Kq3XvT0cYb8Zl1mWnP4uRjHs9AeFdGoIyN2tBxCw6Qk; policy=wildcard"
 
 .. note::
-   The draft has the CA supply ``accounturi`` in the challenge object, but
-   Let's Encrypt omits it. ACMEOW falls back to the client's own account URI
-   in that case.
+   The digest is computed from the client's own account key thumbprint and
+   account URL, so the challenge object does not need to carry either. A
+   challenge offering no Issuer Domain Names, more than 10, or a name that is
+   not a lowercase A-label is refused as malformed.
 
 Building and parsing records
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -292,16 +296,19 @@ The record helpers are exported for auditing existing DNS records:
 
 .. code-block:: python
 
-   from acmeow import build_record_value, parse_record_value
+   from acmeow import build_record_value, compute_account_digest, parse_record_value
 
+   digest = compute_account_digest(
+       "example.com", account_thumbprint, "https://ca.example/acct/1"
+   )
    value = build_record_value(
        issuer_domain_name="ca.example",
-       accounturi="https://ca.example/acct/1",
+       accountdigest=digest,
        policy="wildcard",
    )
 
    parsed = parse_record_value(value)
-   parsed.accounturi        # "https://ca.example/acct/1"
+   parsed.accountdigest     # "sha-256/..."
    parsed.allows_wildcard   # True
    parsed.is_expired        # False (no persistUntil set)
 
