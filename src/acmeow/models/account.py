@@ -146,6 +146,16 @@ class Account:
         return self._key
 
     @property
+    def has_key(self) -> bool:
+        """Whether the account key is loaded."""
+        return self._key is not None
+
+    @property
+    def key_path(self) -> Path:
+        """File the account key is stored in."""
+        return self._key_path
+
+    @property
     def jwk(self) -> dict[str, str]:
         """JSON Web Key representation of public key.
 
@@ -278,7 +288,6 @@ class Account:
             return
 
         try:
-            # Load key
             key_data = self._key_path.read_bytes()
             loaded_key = load_private_key(key_data)
             if not isinstance(loaded_key, ec.EllipticCurvePrivateKey):
@@ -286,8 +295,15 @@ class Account:
             self._key = loaded_key
             self._jwk = get_jwk(self._key)
             self._thumbprint = get_jwk_thumbprint(self._jwk)
+        except Exception as e:
+            logger.warning("Failed to load account key %s: %s", self._key_path, e)
+            self._reset()
+            return
 
-            # Load account data
+        # A damaged account.json costs only the URL and status: the key is
+        # kept, so registering again with it returns the existing account
+        # (RFC 8555 section 7.3.1) and rewrites the file.
+        try:
             account_data = json.loads(self._account_path.read_text())
             self._uri = account_data.get("uri")
             # The contact may have changed since creation (update_account):
@@ -298,12 +314,13 @@ class Account:
             status = account_data.get("status")
             if status:
                 self._status = AccountStatus(status)
-
-            logger.info("Loaded existing account: %s", self._uri)
-
         except Exception as e:
-            logger.warning("Failed to load existing account: %s", e)
-            self._reset()
+            logger.warning("Failed to read account data %s: %s", self._account_path, e)
+            self._uri = None
+            self._status = None
+            return
+
+        logger.info("Loaded existing account: %s", self._uri)
 
     def _locate_account_dir(self, name: str, email: str | None) -> Path:
         """Directory of the account for ``email`` on this server.
