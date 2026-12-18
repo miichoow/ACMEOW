@@ -15,7 +15,7 @@ import pytest
 from cryptography import x509
 from cryptography.x509.oid import ExtensionOID
 
-from acmeow import AcmeClient
+from acmeow import AcmeClient, AcmeConfigurationError
 from acmeow._internal.http import (
     AcmeHttpClient,
     RetryConfig,
@@ -28,6 +28,7 @@ from acmeow.handlers.tls_alpn import (
     generate_tls_alpn_certificate,
     validate_tls_alpn_certificate,
 )
+from acmeow.models.account import Account
 
 # --------------------------------------------------------------------------
 # RFC 8738 section 6: tls-alpn-01 certificate for an "ip" identifier
@@ -684,3 +685,30 @@ class TestExplicitCaBundle:
     def test_verification_can_still_be_disabled(self, seen_verify: list[object]) -> None:
         AcmeHttpClient(verify_ssl=False).get("https://acme.test/dir")
         assert seen_verify == [False]
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 7.3: mailto contact without hfields or several addr-specs
+# --------------------------------------------------------------------------
+
+
+class TestMailtoContact:
+    @pytest.mark.parametrize(
+        "email",
+        [
+            "admin@example.com?subject=hello",
+            "admin@example.com,other@example.com",
+            "Admin <admin@example.com>",
+            "admin@example.com;other@example.com",
+            "admin @example.com",
+            "a@b@example.com",
+        ],
+    )
+    def test_invalid_contact_is_rejected(self, email: str, tmp_path: Path) -> None:
+        """RFC 8555 s7.3: no hfields and no more than one addr-spec."""
+        with pytest.raises(AcmeConfigurationError):
+            Account(email, tmp_path, "https://acme.test/dir")
+
+    @pytest.mark.parametrize("email", ["admin@example.com", "first.last+tag@sub.example.org"])
+    def test_plain_address_is_accepted(self, email: str, tmp_path: Path) -> None:
+        assert Account(email, tmp_path, "https://acme.test/dir").contact == f"mailto:{email}"

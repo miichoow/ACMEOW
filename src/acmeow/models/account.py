@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -23,6 +24,11 @@ from acmeow.enums import AccountStatus
 from acmeow.exceptions import AcmeAuthenticationError, AcmeConfigurationError
 
 logger = logging.getLogger(__name__)
+
+# RFC 8555 section 7.3: a "mailto" contact must have neither hfields (RFC 6068,
+# the "?name=value" part) nor more than one addr-spec. The address is therefore
+# a single local@domain with no separator, query, whitespace or display name.
+_EMAIL_RE = re.compile(r"[^@\s,;?<>\"()\[\]\\:%]+@[^@\s,;?<>\"()\[\]\\:%]+")
 
 NO_CONTACT_NAME = "_no-contact"
 """Directory name used to store an account that has no contact."""
@@ -239,7 +245,7 @@ class Account:
 
     @staticmethod
     def _is_valid_email(email: str) -> bool:
-        """Validate email address format.
+        """Validate that the address can go in a single mailto contact (RFC 8555 s7.3).
 
         Args:
             email: Email address to validate.
@@ -247,10 +253,7 @@ class Account:
         Returns:
             True if email appears valid.
         """
-        from email.utils import parseaddr
-
-        _, addr = parseaddr(email)
-        return "@" in addr and len(addr) > 3
+        return bool(_EMAIL_RE.fullmatch(email))
 
     def get_certificate_paths(self, common_name: str) -> tuple[Path, Path]:
         """Get the paths for storing a certificate and its key.
