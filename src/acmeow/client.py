@@ -54,6 +54,7 @@ from acmeow.exceptions import (
     AcmeDnsError,
     AcmeNetworkError,
     AcmeOrderError,
+    AcmeRateLimitError,
     AcmeServerError,
     AcmeTimeoutError,
 )
@@ -723,6 +724,11 @@ class AcmeClient:
                 status=self._order.status.value,
             )
 
+        except (AcmeRateLimitError, AcmeNetworkError) as e:
+            # The server could not be asked, it did not reject the order: keep
+            # the saved order for the next run and still load the account.
+            self._order = None
+            logger.warning("Could not refresh the saved order, keeping it: %s", e)
         except AcmeServerError as e:
             self._order = None
             if e.status_code >= 500:
