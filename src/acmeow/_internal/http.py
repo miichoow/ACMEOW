@@ -521,8 +521,28 @@ class AcmeHttpClient:
 
         for attempt in range(self._retry_config.max_retries + 1):
             try:
-                # Get fresh nonce for each attempt
-                nonce = self._get_nonce()
+                # Get fresh nonce for each attempt. A failed nonce fetch is a
+                # transient failure like any other: retry it, do not abort.
+                try:
+                    nonce = self._get_nonce()
+                except AcmeNetworkError as e:
+                    if not self._new_nonce_url:
+                        raise
+                    last_exception = e
+                    last_response = None
+                    if attempt < self._retry_config.max_retries:
+                        delay = self._retry_config.get_delay(attempt)
+                        self._emit_retry("POST", url, None, delay, attempt)
+                        logger.warning(
+                            "POST %s: %s, retrying in %.1fs (attempt %d/%d)",
+                            url,
+                            e,
+                            delay,
+                            attempt + 1,
+                            self._retry_config.max_retries + 1,
+                        )
+                        time.sleep(delay)
+                    continue
 
                 # Build protected header
                 protected: dict[str, Any] = {
