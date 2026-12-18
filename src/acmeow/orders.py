@@ -234,7 +234,10 @@ class OrderManager:
             max_age_days: Remove orders older than this many days.
                 If None, age is not considered.
             status: Remove orders with these statuses.
-                Default is [VALID, INVALID] (terminal states).
+                Default is [VALID, INVALID] (terminal states). A valid order
+                whose certificate URL is recorded is still waiting for its
+                download (the client clears it once downloaded), so it is not
+                removed for its status, only for its age or expiry.
             dry_run: If True, don't actually delete files, just return
                 what would be deleted.
 
@@ -250,8 +253,12 @@ class OrderManager:
         for order_info in self.list_orders():
             should_delete = False
 
-            # Check status
-            if order_info.status in status:
+            # Check status. A valid order with a certificate URL has not been
+            # downloaded yet: AcmeClient keeps it so an interrupted run resumes.
+            awaiting_download = (
+                order_info.status is OrderStatus.VALID and bool(order_info.certificate_url)
+            )
+            if order_info.status in status and not awaiting_download:
                 should_delete = True
 
             # Check age
@@ -272,6 +279,7 @@ class OrderManager:
                     except OSError as e:
                         logger.warning("Failed to delete %s: %s", order_info.path, e)
                         continue
+                    self._remove_pending_key(order_info.path)
 
                 deleted.append(order_info)
 
@@ -296,6 +304,24 @@ class OrderManager:
                 logger.debug("Auto-cleaned order: %s", order_path)
             except OSError as e:
                 logger.warning("Failed to auto-clean %s: %s", order_path, e)
+                return
+            self._remove_pending_key(order_path)
+
+    @staticmethod
+    def _remove_pending_key(order_path: Path) -> None:
+        """Delete the private key AcmeClient keeps next to an order until download.
+
+        Once its order file is gone the key can never be used, since a new
+        finalization generates another one. Only the client's own
+        ``current_order`` has such a key.
+        """
+        if order_path.name != "current_order.json":
+            return
+        key_path = order_path.with_suffix(".key")
+        try:
+            key_path.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning("Failed to delete %s: %s", key_path, e)
 
     def save_order(
         self,
