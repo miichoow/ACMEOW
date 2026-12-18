@@ -6,6 +6,7 @@ Provides DNS record management via the AWS Route53 API using boto3.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -64,6 +65,10 @@ class Route53DnsProvider(DnsProvider):
         self._hosted_zone_id = hosted_zone_id
         self._wait_for_change = wait_for_change
         self._zone_cache: dict[str, str] = {}  # domain -> zone_id
+        # Adding or removing one value reads the record set and writes it back.
+        # Challenges set up or cleaned up in parallel (an order for a domain and
+        # its wildcard shares one name) would otherwise overwrite each other.
+        self._rrset_lock = threading.Lock()
 
         # Create boto3 client
         kwargs: dict[str, Any] = {"region_name": region_name}
@@ -269,12 +274,13 @@ class Route53DnsProvider(DnsProvider):
 
         logger.debug("Creating Route53 TXT record: %s = %s", name, value)
 
-        existing, _ = self._get_txt_rrset(zone_id, record_name)
         formatted = self._format_txt(value)
-        values = existing if formatted in existing else [*existing, formatted]
-        change_id = self._change_txt(
-            zone_id, "UPSERT", record_name, values, ttl, f"ACME challenge for {domain}"
-        )
+        with self._rrset_lock:
+            existing, _ = self._get_txt_rrset(zone_id, record_name)
+            values = existing if formatted in existing else [*existing, formatted]
+            change_id = self._change_txt(
+                zone_id, "UPSERT", record_name, values, ttl, f"ACME challenge for {domain}"
+            )
         logger.info("Created Route53 TXT record: %s (change_id=%s)", name, change_id)
 
         if self._wait_for_change and change_id:
@@ -307,21 +313,22 @@ class Route53DnsProvider(DnsProvider):
 
         comment = f"ACME challenge cleanup for {domain}"
         formatted = self._format_txt(record.value)
-        existing, existing_ttl = self._get_txt_rrset(zone_id, record_name)
-        remaining = [v for v in existing if v != formatted]
-        if formatted in existing and remaining:
-            change_id = self._change_txt(
-                zone_id, "UPSERT", record_name, remaining, existing_ttl or record.ttl, comment
-            )
-        elif formatted in existing:
-            change_id = self._change_txt(
-                zone_id, "DELETE", record_name, existing, existing_ttl or record.ttl, comment
-            )
-        else:
-            # Not found by the lookup: ask Route53 to delete exactly this value.
-            change_id = self._change_txt(
-                zone_id, "DELETE", record_name, [formatted], record.ttl, comment
-            )
+        with self._rrset_lock:
+            existing, existing_ttl = self._get_txt_rrset(zone_id, record_name)
+            remaining = [v for v in existing if v != formatted]
+            if formatted in existing and remaining:
+                change_id = self._change_txt(
+                    zone_id, "UPSERT", record_name, remaining, existing_ttl or record.ttl, comment
+                )
+            elif formatted in existing:
+                change_id = self._change_txt(
+                    zone_id, "DELETE", record_name, existing, existing_ttl or record.ttl, comment
+                )
+            else:
+                # Not found by the lookup: ask Route53 to delete exactly this value.
+                change_id = self._change_txt(
+                    zone_id, "DELETE", record_name, [formatted], record.ttl, comment
+                )
 
         logger.info("Deleted Route53 TXT record: %s (change_id=%s)", record.name, change_id)
 
