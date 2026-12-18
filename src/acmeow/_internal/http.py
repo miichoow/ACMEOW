@@ -221,6 +221,9 @@ class AcmeHttpClient:
             self._session.mount("https://", adapter)
             self._session.mount("http://", adapter)
         self._session.verify = verify_ssl
+        # Also passed on every request: requests lets REQUESTS_CA_BUNDLE override
+        # session.verify, which would silently ignore an explicit CA bundle path.
+        self._verify = verify_ssl
         self._timeout = timeout
         self._retry_config = retry_config or RetryConfig()
         self._nonce: str | None = None
@@ -273,7 +276,9 @@ class AcmeHttpClient:
             raise AcmeNetworkError("Nonce URL not configured")
 
         try:
-            response = self._session.head(self._new_nonce_url, timeout=self._timeout)
+            response = self._session.head(
+                self._new_nonce_url, timeout=self._timeout, verify=self._verify
+            )
             response.raise_for_status()
             nonce = _valid_nonce(response.headers.get("Replay-Nonce"))
             if not nonce:
@@ -359,7 +364,7 @@ class AcmeHttpClient:
 
         for attempt in range(self._retry_config.max_retries + 1):
             try:
-                response = self._session.get(url, timeout=self._timeout)
+                response = self._session.get(url, timeout=self._timeout, verify=self._verify)
                 self._update_nonce(response)
 
                 if not self._should_retry(response, None):
@@ -482,6 +487,7 @@ class AcmeHttpClient:
                     json=jws,
                     headers={"Content-Type": "application/jose+json"},
                     timeout=self._timeout,
+                    verify=self._verify,
                 )
                 self._update_nonce(response)
                 last_response = response

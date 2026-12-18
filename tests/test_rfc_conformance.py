@@ -638,3 +638,49 @@ class TestIssueValueGrammar:
             build_record_value("ca.example", value)
         with pytest.raises(DnsPersistError):
             build_record_value("ca.example", self.URI, parameters={"foo": value})
+
+
+# --------------------------------------------------------------------------
+# TLS verification: an explicit CA bundle must beat REQUESTS_CA_BUNDLE
+# --------------------------------------------------------------------------
+
+
+class TestExplicitCaBundle:
+    @pytest.fixture
+    def seen_verify(self, monkeypatch: pytest.MonkeyPatch) -> list[object]:
+        """Record the ``verify`` value requests resolves for each outgoing request."""
+        import requests
+
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/env/bundle.pem")
+        monkeypatch.setenv("SSL_CERT_FILE", "/env/bundle.pem")
+        seen: list[object] = []
+
+        def fake_send(self: requests.Session, request: object, **kwargs: object) -> MagicMock:
+            seen.append(kwargs["verify"])
+            return MagicMock(status_code=200, headers={"Replay-Nonce": "n"})
+
+        monkeypatch.setattr(requests.Session, "send", fake_send)
+        return seen
+
+    def test_explicit_path_wins_over_environment(self, seen_verify: list[object]) -> None:
+        http = AcmeHttpClient(verify_ssl="/explicit/ca.pem")
+        http.set_nonce_url("https://acme.test/nonce")
+        http.get("https://acme.test/dir")
+        http._fetch_nonce()
+        assert seen_verify == ["/explicit/ca.pem", "/explicit/ca.pem"]
+
+    def test_explicit_path_is_used_for_signed_posts(self, seen_verify: list[object]) -> None:
+        from acmeow._internal.crypto import generate_account_key
+
+        http = AcmeHttpClient(verify_ssl="/explicit/ca.pem")
+        http.set_nonce_url("https://acme.test/nonce")
+        http.post("https://acme.test/x", {}, generate_account_key(), kid="https://acme.test/a/1")
+        assert seen_verify[-1] == "/explicit/ca.pem"
+
+    def test_default_still_honours_the_environment_bundle(self, seen_verify: list[object]) -> None:
+        AcmeHttpClient().get("https://acme.test/dir")
+        assert seen_verify == ["/env/bundle.pem"]
+
+    def test_verification_can_still_be_disabled(self, seen_verify: list[object]) -> None:
+        AcmeHttpClient(verify_ssl=False).get("https://acme.test/dir")
+        assert seen_verify == [False]
