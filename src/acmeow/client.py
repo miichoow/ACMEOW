@@ -624,6 +624,15 @@ class AcmeClient:
         """Get the path for storing order state."""
         return self._storage_path / "orders" / "current_order.json"
 
+    def _get_pending_key_path(self) -> Path:
+        """Path of the private key generated for the current order.
+
+        The key stays here until the certificate is downloaded, so a failed
+        or interrupted issuance never replaces the key of an existing
+        certificate stored under ``certificates/``.
+        """
+        return self._storage_path / "orders" / "current_order.key"
+
     def _save_order(self) -> None:
         """Save current order state to disk for recovery."""
         if not self._order:
@@ -659,7 +668,7 @@ class AcmeClient:
             status = OrderStatus(order_data.get("status", "invalid"))
             if status in (OrderStatus.INVALID, OrderStatus.VALID):
                 # Order is terminal, delete it
-                order_path.unlink()
+                self._clear_order()
                 return
 
             # Recreate order
@@ -692,8 +701,8 @@ class AcmeClient:
 
     def _clear_order(self) -> None:
         """Clear saved order state."""
-        order_path = self._get_order_path()
-        order_path.unlink(missing_ok=True)
+        self._get_order_path().unlink(missing_ok=True)
+        self._get_pending_key_path().unlink(missing_ok=True)
 
     def _fetch_authorizations(self) -> None:
         """Fetch all authorizations for the current order."""
@@ -1363,6 +1372,9 @@ class AcmeClient:
             # Use externally provided CSR
             csr_der = self._parse_external_csr(csr)
             logger.info("Using externally provided CSR")
+            # The caller holds the key: drop any key left by an earlier
+            # internally generated CSR so it is never returned for this order.
+            self._get_pending_key_path().unlink(missing_ok=True)
         else:
             # Generate key and CSR
             logger.info("Generating %s key and CSR", key_type.value)
@@ -1373,13 +1385,13 @@ class AcmeClient:
                 common_name=common_name,
             )
 
-            # Save the private key
-            cert_path, key_path = self._account.get_certificate_paths(
-                self._order.common_name
-            )
-            key_path.parent.mkdir(parents=True, exist_ok=True)
-            key_path.write_bytes(serialize_private_key(cert_key))
-            logger.info("Certificate key saved to %s", key_path)
+            # Keep the private key next to the order, not in certificates/:
+            # the existing certificate and key there stay a matching pair if
+            # finalization fails. get_certificate moves it into place.
+            pending_key_path = self._get_pending_key_path()
+            pending_key_path.parent.mkdir(parents=True, exist_ok=True)
+            pending_key_path.write_bytes(serialize_private_key(cert_key))
+            logger.info("Certificate key saved to %s", pending_key_path)
 
         # Submit CSR
         payload = {"csr": base64url_encode(csr_der)}
@@ -1547,10 +1559,15 @@ class AcmeClient:
         cert_path.write_text(cert_pem)
         logger.info("Certificate saved to %s", cert_path)
 
-        # Read private key (may not exist if an external CSR was used)
+        # The key generated for this order (None if an external CSR was used).
+        # A key already stored under the same name belongs to an older
+        # certificate and must not be returned for this one.
         key_pem: str | None = None
-        if key_path.exists():
-            key_pem = key_path.read_text()
+        pending_key_path = self._get_pending_key_path()
+        if pending_key_path.exists():
+            key_pem = pending_key_path.read_text()
+            key_path.write_text(key_pem)
+            logger.info("Certificate key saved to %s", key_path)
 
         # Clear saved order (completed)
         self._clear_order()

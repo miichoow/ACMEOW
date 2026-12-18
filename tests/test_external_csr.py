@@ -295,9 +295,8 @@ class TestFinalizeOrderExternalCsr:
             mock_post.side_effect = _finalize_side_effects()
             client_with_ready_order.finalize_order(key_type=KeyType.EC256)
 
-        assert client_with_ready_order._account is not None
-        _, key_path = client_with_ready_order._account.get_certificate_paths("example.com")
-        assert key_path.exists()
+        # The key waits next to the order until the certificate is downloaded.
+        assert client_with_ready_order._get_pending_key_path().exists()
 
     def test_finalize_with_csr_ignores_key_type(self, client_with_ready_order: AcmeClient) -> None:
         """When CSR is provided, key_type is ignored — no key is generated."""
@@ -381,11 +380,10 @@ class TestGetCertificateExternalCsr:
         mock_cert_pem = "-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n"
         mock_key_pem = "-----BEGIN EC PRIVATE KEY-----\nMHQC...\n-----END EC PRIVATE KEY-----\n"
 
-        # Write a key file to simulate internal key generation
-        assert client_with_valid_order._account is not None
-        _, key_path = client_with_valid_order._account.get_certificate_paths("example.com")
-        key_path.parent.mkdir(parents=True, exist_ok=True)
-        key_path.write_text(mock_key_pem)
+        # Write the pending key to simulate internal key generation
+        pending = client_with_valid_order._get_pending_key_path()
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.write_text(mock_key_pem)
 
         mock_refresh = _mock_response(json_data={
             "status": "valid",

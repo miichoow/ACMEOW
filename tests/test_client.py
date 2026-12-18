@@ -658,10 +658,10 @@ class TestFinalizeOrderExternalCSR:
         cert_pem = "-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n"
         key_pem = "-----BEGIN EC PRIVATE KEY-----\nMHQ...\n-----END EC PRIVATE KEY-----\n"
 
-        # Provide a key file where get_certificate_paths points
-        _, key_path = client._account.get_certificate_paths(client._order.common_name)
-        key_path.parent.mkdir(parents=True, exist_ok=True)
-        key_path.write_text(key_pem)
+        # Provide the key generated for this order
+        pending = client._get_pending_key_path()
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.write_text(key_pem)
 
         refresh_valid = MagicMock(status_code=200, headers={"Replay-Nonce": "n1"})
         refresh_valid.json.return_value = {
