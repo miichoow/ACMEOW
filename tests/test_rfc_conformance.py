@@ -731,3 +731,71 @@ class TestCsrMatchesOrderIdentifiers:
                 generate_private_key(KeyType.EC256),
                 common_name="b.example",
             )
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 7.6: the revoked certificate is sent as base64url DER
+# --------------------------------------------------------------------------
+
+
+class TestRevokeCertificateEncoding:
+    @staticmethod
+    def _client() -> AcmeClient:
+        client = object.__new__(AcmeClient)
+        client._directory = {"revokeCert": "https://acme.test/revoke"}
+        client._account = MagicMock(uri="https://acme.test/acct/1")
+        client._http = MagicMock()
+        return client
+
+    @staticmethod
+    def _pem() -> str:
+        from datetime import timedelta
+
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "a.example")])
+        now = datetime.now(timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now)
+            .not_valid_after(now + timedelta(days=1))
+            .sign(key, hashes.SHA256())
+        )
+        from cryptography.hazmat.primitives import serialization
+
+        return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+    @pytest.mark.parametrize("as_bytes", [False, True])
+    def test_pem_is_sent_as_der(self, as_bytes: bool) -> None:
+        """RFC 8555 s7.6: "base64url-encoded version of the DER format"."""
+        from cryptography.hazmat.primitives import serialization
+
+        from acmeow._internal.encoding import base64url_decode
+
+        pem = self._pem()
+        der = x509.load_pem_x509_certificate(pem.encode()).public_bytes(
+            serialization.Encoding.DER
+        )
+        client = self._client()
+        client.revoke_certificate(pem.encode() if as_bytes else pem)
+        sent = client._http.post.call_args.args[1]["certificate"]
+        assert base64url_decode(sent) == der
+
+    def test_der_bytes_are_sent_unchanged(self) -> None:
+        from cryptography.hazmat.primitives import serialization
+
+        from acmeow._internal.encoding import base64url_decode
+
+        der = x509.load_pem_x509_certificate(self._pem().encode()).public_bytes(
+            serialization.Encoding.DER
+        )
+        client = self._client()
+        client.revoke_certificate(der)
+        assert base64url_decode(client._http.post.call_args.args[1]["certificate"]) == der

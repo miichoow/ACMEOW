@@ -1728,7 +1728,7 @@ class AcmeClient:
         Per RFC 8555 Section 7.6.
 
         Args:
-            certificate: PEM-encoded certificate string or DER-encoded bytes.
+            certificate: PEM-encoded certificate (str or bytes) or DER-encoded bytes.
             reason: Optional revocation reason code.
 
         Raises:
@@ -1747,9 +1747,13 @@ class AcmeClient:
         if not revoke_cert_url:
             raise AcmeNetworkError("Directory missing revokeCert URL")
 
-        # Convert PEM to DER if needed
-        if isinstance(certificate, str):
-            cert = x509.load_pem_x509_certificate(certificate.encode())
+        # RFC 8555 section 7.6 wants DER: convert PEM, given as str or bytes.
+        if isinstance(certificate, str) or b"-----BEGIN" in certificate[:1024]:
+            pem = certificate.encode() if isinstance(certificate, str) else certificate
+            try:
+                cert = x509.load_pem_x509_certificate(pem)
+            except ValueError as e:
+                raise AcmeCertificateError(f"Invalid certificate PEM: {e}") from e
             cert_der = cert.public_bytes(serialization.Encoding.DER)
         else:
             cert_der = certificate
