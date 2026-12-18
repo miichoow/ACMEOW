@@ -43,7 +43,7 @@ Basic Usage
    )
 
    # Create account
-   client.create_account()
+   client.create_account(terms_agreed=True)
 
    # Create order
    order = client.create_order([Identifier.dns("example.com")])

@@ -65,7 +65,7 @@ client = AcmeClient(
 )
 
 # Create account
-client.create_account()
+client.create_account(terms_agreed=True)
 
 # Create order
 order = client.create_order([Identifier.dns("example.com")])
@@ -322,7 +322,7 @@ order = client.create_order([Identifier.dns("example.com")])
 
 # If the process is interrupted, the order can be loaded later
 client = AcmeClient(...)
-client.create_account()  # Must create/load account first
+client.create_account(terms_agreed=True)  # Must create/load account first
 
 # Load the saved order (returns None if no saved order exists)
 order = client.load_order()
@@ -435,7 +435,7 @@ client.set_external_account_binding(
     kid="your-key-id",
     hmac_key="your-base64url-hmac-key",
 )
-client.create_account()
+client.create_account(terms_agreed=True)
 ```
 
 ## ACME Servers
@@ -496,7 +496,7 @@ except AcmeError as e:
 
 ```python
 with AcmeClient(...) as client:
-    client.create_account()
+    client.create_account(terms_agreed=True)
     # ... operations
 # Client is automatically closed
 ```

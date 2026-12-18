@@ -225,7 +225,7 @@ client = AcmeClient(
 )
 
 # Issue certificate
-client.create_account()
+client.create_account(terms_agreed=True)
 order = client.create_order([
     Identifier.dns("example.com"),
     Identifier.dns("www.example.com"),

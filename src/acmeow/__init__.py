@@ -13,7 +13,7 @@ Basic Usage:
     ...     email="admin@example.com",
     ...     storage_path=Path("./acme_data"),
     ... )
-    >>> client.create_account()
+    >>> client.create_account(terms_agreed=True)
     >>> order = client.create_order([Identifier.dns("example.com")])
     >>> # Complete challenges with a handler...
     >>> client.finalize_order(KeyType.EC256)

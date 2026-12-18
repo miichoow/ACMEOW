@@ -118,7 +118,7 @@ def main() -> None:
         try:
             # Step 1: Create account
             print("[1/5] Creating account...")
-            account = client.create_account()
+            account = client.create_account(terms_agreed=True)
             print(f"    Account: {account.uri}")
 
             # Step 2: Create order

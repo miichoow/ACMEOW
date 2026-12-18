@@ -284,26 +284,30 @@ class AcmeClient:
 
         logger.debug("ACME directory: %s", self._directory)
 
-    def create_account(self, terms_agreed: bool = True) -> Account:
+    def create_account(self, terms_agreed: bool = False) -> Account:
         """Create or retrieve an ACME account.
 
         Creates a new account if one doesn't exist, or retrieves the
         existing account if already registered.
 
+        RFC 8555 section 7.3: clients SHOULD NOT agree to the terms of service
+        by default, so agreement is never implied. When the server publishes
+        terms (``meta.termsOfService``), pass ``terms_agreed=True`` only once
+        the user has accepted them (see :attr:`terms_of_service`).
+
         Args:
             terms_agreed: Whether the user agrees to the CA's terms of service.
-                Must be True to create an account.
+                Required to create an account on a server that publishes terms.
+                Not needed to load an account that already exists.
 
         Returns:
             The Account object.
 
         Raises:
             AcmeAuthenticationError: If account creation fails.
-            AcmeConfigurationError: If terms not agreed.
+            AcmeConfigurationError: If the server publishes terms of service
+                and ``terms_agreed`` is not True.
         """
-        if not terms_agreed:
-            raise AcmeConfigurationError("Terms of service must be agreed to")
-
         # Initialize account
         self._account = Account(
             email=self._email,
@@ -318,12 +322,22 @@ class AcmeClient:
             self._load_order()
             return self._account
 
+        terms_url = self.terms_of_service
+        if terms_url and not terms_agreed:
+            raise AcmeConfigurationError(
+                "The server requires agreement to its terms of service "
+                f"({terms_url}); pass terms_agreed=True once the user accepted them "
+                "(RFC 8555 section 7.3)"
+            )
+
         # Create new key if needed
         if not self._account.exists:
             self._account.create_key()
 
         # Build registration payload
-        payload: dict[str, Any] = {"termsOfServiceAgreed": True}
+        payload: dict[str, Any] = {}
+        if terms_agreed:
+            payload["termsOfServiceAgreed"] = True
         # RFC 8555 section 7.3: "contact" is optional.
         if self._account.contact is not None:
             payload["contact"] = [self._account.contact]
@@ -403,6 +417,13 @@ class AcmeClient:
             "payload": payload_b64,
             "signature": signature_b64,
         }
+
+    @property
+    def terms_of_service(self) -> str | None:
+        """URL of the CA's terms of service (directory ``meta``), if published."""
+        meta = self._directory.get("meta") or {}
+        url = meta.get("termsOfService")
+        return url if isinstance(url, str) and url else None
 
     @property
     def profiles(self) -> dict[str, str]:

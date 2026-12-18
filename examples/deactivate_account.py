@@ -66,7 +66,7 @@ def main() -> None:
         try:
             # Step 1: Load or create account
             print("[1/3] Loading account...")
-            account = client.create_account()
+            account = client.create_account(terms_agreed=True)
             print(f"    Account URI: {account.uri}")
             print(f"    Status:      {account.status}")
 

@@ -137,7 +137,7 @@ def main() -> None:
 
             # Step 2: Create account with EAB
             print("\n[2/6] Creating account with EAB...")
-            account = client.create_account()
+            account = client.create_account(terms_agreed=True)
             print(f"    Account: {account.uri}")
             print("    EAB linked successfully!")
 

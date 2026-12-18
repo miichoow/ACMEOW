@@ -55,7 +55,7 @@ def main() -> None:
         try:
             # Step 1: Create account
             print("[1/4] Creating account...")
-            account = client.create_account()
+            account = client.create_account(terms_agreed=True)
             print(f"    Account URI: {account.uri}")
             print(f"    Status:      {account.status}")
             print(f"    Contact:     {EMAIL}")

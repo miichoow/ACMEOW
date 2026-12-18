@@ -38,7 +38,7 @@ Step 1: Create Client and Account
    )
 
    # Create or retrieve account
-   client.create_account()
+   client.create_account(terms_agreed=True)
 
 .. warning::
    Use the **staging** server for testing to avoid rate limits.
@@ -159,7 +159,7 @@ Complete Example
    )
 
    # Account
-   client.create_account()
+   client.create_account(terms_agreed=True)
 
    # Order
    order = client.create_order([Identifier.dns("example.com")])

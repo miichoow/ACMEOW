@@ -599,7 +599,7 @@ class TestOptionalContact:
         account = client.create_account()
         payload = client._http.post.call_args.args[1]
         assert "contact" not in payload
-        assert payload["termsOfServiceAgreed"] is True
+        assert "termsOfServiceAgreed" not in payload
         assert account.contact is None
         assert account.is_valid
         assert client.email is None
@@ -1645,3 +1645,52 @@ class TestRoute53LongTxtValues:
         fake_route53.rrsets["_x.example.com."] = (300, ['"a\\073b" "c"'])
         provider = Route53DnsProvider(hosted_zone_id="Z1", wait_for_change=False)
         assert [r.value for r in provider.list_records("example.com", "TXT")] == ["a;bc"]
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 7.3: clients SHOULD NOT agree to the terms by default
+# --------------------------------------------------------------------------
+
+
+class TestTermsOfServiceAgreement:
+    TERMS = "https://acme.test/terms"
+
+    def _client(self, tmp_path: Path, terms: str | None) -> AcmeClient:
+        with patch.object(AcmeClient, "_fetch_directory"):
+            client = AcmeClient("https://acme.test/dir", "admin@example.com", tmp_path)
+        client._directory = {"newAccount": "https://acme.test/new-acct"}
+        if terms:
+            client._directory["meta"] = {"termsOfService": terms}
+        reply = MagicMock()
+        reply.headers = {"Location": "https://acme.test/acct/1"}
+        reply.json.return_value = {"status": "valid"}
+        client._http.post = MagicMock(return_value=reply)
+        return client
+
+    def test_agreement_is_never_implied(self, tmp_path: Path) -> None:
+        from acmeow import AcmeConfigurationError
+
+        client = self._client(tmp_path, self.TERMS)
+        with pytest.raises(AcmeConfigurationError, match=self.TERMS):
+            client.create_account()
+        client._http.post.assert_not_called()
+
+    def test_explicit_agreement_is_sent(self, tmp_path: Path) -> None:
+        client = self._client(tmp_path, self.TERMS)
+        client.create_account(terms_agreed=True)
+        assert client._http.post.call_args.args[1]["termsOfServiceAgreed"] is True
+
+    def test_no_agreement_field_when_no_terms_are_published(self, tmp_path: Path) -> None:
+        client = self._client(tmp_path, None)
+        client.create_account()
+        assert "termsOfServiceAgreed" not in client._http.post.call_args.args[1]
+
+    def test_existing_account_loads_without_agreement(self, tmp_path: Path) -> None:
+        self._client(tmp_path, self.TERMS).create_account(terms_agreed=True)
+        again = self._client(tmp_path, self.TERMS)
+        again.create_account()
+        again._http.post.assert_not_called()
+
+    def test_terms_of_service_property(self, tmp_path: Path) -> None:
+        assert self._client(tmp_path, self.TERMS).terms_of_service == self.TERMS
+        assert self._client(tmp_path, None).terms_of_service is None

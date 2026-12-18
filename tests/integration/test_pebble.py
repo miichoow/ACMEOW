@@ -48,7 +48,7 @@ def _require_pebble() -> None:
 @pytest.fixture
 def client(tmp_path: Path) -> AcmeClient:
     acme = AcmeClient(DIRECTORY, "test@example.com", tmp_path, verify_ssl=CA_BUNDLE)
-    acme.create_account()
+    acme.create_account(terms_agreed=True)
     return acme
 
 

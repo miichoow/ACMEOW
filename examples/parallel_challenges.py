@@ -131,7 +131,7 @@ client = AcmeClient(
     storage_path=Path("./acme_data"),
 )
 
-client.create_account()
+client.create_account(terms_agreed=True)
 
 # Create order with multiple domains
 order = client.create_order([

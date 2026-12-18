@@ -63,7 +63,7 @@ def example_callback_handler() -> None:
         storage_path=Path("./acme_data"),
     )
 
-    client.create_account()
+    client.create_account(terms_agreed=True)
     order = client.create_order([Identifier.dns("example.com")])
     client.complete_challenges(handler, ChallengeType.TLS_ALPN)
     client.finalize_order(KeyType.EC256)

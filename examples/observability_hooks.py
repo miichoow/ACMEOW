@@ -284,7 +284,7 @@ client = AcmeClient(
 )
 
 # Operations will trigger registered hooks
-client.create_account()  # -> ACCOUNT_CREATED or ACCOUNT_LOADED
+client.create_account(terms_agreed=True)  # -> ACCOUNT_CREATED or ACCOUNT_LOADED
 order = client.create_order([Identifier.dns("example.com")])  # -> ORDER_CREATED
 # ... complete challenges, finalize, etc.''')
     print()

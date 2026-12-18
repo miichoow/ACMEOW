@@ -77,7 +77,7 @@ def main() -> None:
         try:
             # Step 1: Create or load account
             print("[1/3] Loading account...")
-            account = client.create_account()
+            account = client.create_account(terms_agreed=True)
             print(f"    Account: {account.uri}")
 
             # Step 2: Read certificate

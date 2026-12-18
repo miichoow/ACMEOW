@@ -18,7 +18,7 @@ Creating an Account
    )
 
    # Create new account or load existing
-   account = client.create_account()
+   account = client.create_account(terms_agreed=True)
 
    print(f"Account URI: {account.uri}")
    print(f"Status: {account.status}")
@@ -34,7 +34,7 @@ Some CAs require External Account Binding:
        kid="your-key-id",
        hmac_key="your-base64url-hmac-key",
    )
-   client.create_account()
+   client.create_account(terms_agreed=True)
 
 Updating Contact Information
 ----------------------------

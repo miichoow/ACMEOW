@@ -119,9 +119,10 @@ class TestAccountManagement:
                 )
 
     def test_create_account_terms_required(self, client: AcmeClient):
-        """Test that terms must be agreed."""
-        with pytest.raises(AcmeConfigurationError, match="Terms"):
-            client.create_account(terms_agreed=False)
+        """Test that terms must be agreed when the server publishes them."""
+        client._directory["meta"] = {"termsOfService": "https://acme.test/terms"}
+        with pytest.raises(AcmeConfigurationError, match="terms of service"):
+            client.create_account()
 
     def test_create_account_success(self, client: AcmeClient):
         """Test successful account creation."""

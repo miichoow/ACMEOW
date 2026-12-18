@@ -180,6 +180,7 @@ def quick_issue(
     parallel: bool = False,
     profile: str | None = None,
     replaces: str | bytes | x509.Certificate | None = None,
+    terms_agreed: bool = False,
     **client_kwargs: Any,
 ) -> tuple[str, str]:
     """Issue a certificate in one call.
@@ -201,6 +202,9 @@ def quick_issue(
         parallel: Whether to complete challenges in parallel.
         profile: Optional ACME certificate profile name.
         replaces: Certificate (PEM or object) this order renews (ARI).
+        terms_agreed: Whether the user accepted the CA's terms of service.
+            Needed to register a new account on a CA that publishes terms
+            (RFC 8555 section 7.3). Default False.
         **client_kwargs: Additional arguments for AcmeClient.
 
     Returns:
@@ -229,7 +233,7 @@ def quick_issue(
         **client_kwargs,
     ) as client:
         # Create or retrieve account
-        client.create_account()
+        client.create_account(terms_agreed=terms_agreed)
 
         # Create order
         client.create_order(identifiers, profile=profile, replaces=replaces)
@@ -281,6 +285,7 @@ def issue_batch(
     server_url: str = LETSENCRYPT_PRODUCTION,
     stop_on_error: bool = False,
     parallel_challenges: bool = False,
+    terms_agreed: bool = False,
     **client_kwargs: Any,
 ) -> list[BatchResult]:
     """Issue multiple certificates in batch.
@@ -299,6 +304,8 @@ def issue_batch(
         server_url: ACME server URL. Default is Let's Encrypt production.
         stop_on_error: Whether to stop on first error. Default False.
         parallel_challenges: Whether to complete challenges in parallel.
+        terms_agreed: Whether the user accepted the CA's terms of service
+            (RFC 8555 section 7.3). Default False.
         **client_kwargs: Additional arguments for AcmeClient.
 
     Returns:
@@ -326,7 +333,7 @@ def issue_batch(
         **client_kwargs,
     ) as client:
         # Create or retrieve account (once for all certificates)
-        client.create_account()
+        client.create_account(terms_agreed=terms_agreed)
 
         for domain_entry in domains:
             # Normalize to list
@@ -424,6 +431,7 @@ def renew_if_needed(
     parallel: bool = False,
     use_ari: bool = True,
     profile: str | None = None,
+    terms_agreed: bool = False,
     **client_kwargs: Any,
 ) -> tuple[bool, str | None, str | None]:
     """Renew a certificate if it's due for renewal.
@@ -449,6 +457,8 @@ def renew_if_needed(
         parallel: Whether to complete challenges in parallel.
         use_ari: Follow the CA's ARI renewal window when available. Default True.
         profile: Optional ACME certificate profile for the new certificate.
+        terms_agreed: Whether the user accepted the CA's terms of service
+            (RFC 8555 section 7.3). Default False.
         **client_kwargs: Additional arguments for AcmeClient.
 
     Returns:
@@ -519,6 +529,7 @@ def renew_if_needed(
         parallel=parallel,
         profile=profile,
         replaces=replaces,
+        terms_agreed=terms_agreed,
         **client_kwargs,
     )
 
