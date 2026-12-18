@@ -796,13 +796,15 @@ class AcmeClient:
                 challenges_to_setup.append((auth.domain, challenge.token, key_auth))
 
             # Set up challenges (parallel or sequential)
+            # setup_challenges is filled as each setup succeeds, so a failure
+            # part way through still cleans up the records already published.
             if parallel and len(challenges_to_setup) > 1:
-                setup_challenges = self._setup_challenges_parallel(
-                    handler, challenges_to_setup, challenge_type, max_workers
+                self._setup_challenges_parallel(
+                    handler, challenges_to_setup, challenge_type, max_workers, setup_challenges
                 )
             else:
-                setup_challenges = self._setup_challenges_sequential(
-                    handler, challenges_to_setup, challenge_type
+                self._setup_challenges_sequential(
+                    handler, challenges_to_setup, challenge_type, setup_challenges
                 )
 
             # Wait for propagation (simple delay)
@@ -1043,19 +1045,17 @@ class AcmeClient:
         handler: ChallengeHandler,
         challenges: list[tuple[str, str, str]],
         challenge_type: ChallengeType,
-    ) -> list[tuple[str, str, str]]:
+        setup_challenges: list[tuple[str, str, str]],
+    ) -> None:
         """Set up challenges sequentially.
 
         Args:
             handler: Challenge handler.
             challenges: List of (domain, token, key_auth) tuples.
             challenge_type: The challenge type.
-
-        Returns:
-            List of successfully set up challenges.
+            setup_challenges: Receives each challenge as soon as its setup
+                succeeds, so the caller can clean up after a later failure.
         """
-        setup_challenges: list[tuple[str, str, str]] = []
-
         for domain, token, key_auth in challenges:
             logger.info(
                 "Setting up %s challenge for %s",
@@ -1065,15 +1065,14 @@ class AcmeClient:
             handler.setup(domain, token, key_auth)
             setup_challenges.append((domain, token, key_auth))
 
-        return setup_challenges
-
     def _setup_challenges_parallel(
         self,
         handler: ChallengeHandler,
         challenges: list[tuple[str, str, str]],
         challenge_type: ChallengeType,
         max_workers: int | None,
-    ) -> list[tuple[str, str, str]]:
+        setup_challenges: list[tuple[str, str, str]],
+    ) -> None:
         """Set up challenges in parallel using ThreadPoolExecutor.
 
         Args:
@@ -1081,11 +1080,9 @@ class AcmeClient:
             challenges: List of (domain, token, key_auth) tuples.
             challenge_type: The challenge type.
             max_workers: Maximum number of workers.
-
-        Returns:
-            List of successfully set up challenges.
+            setup_challenges: Receives every challenge whose setup succeeded,
+                even when another one fails, so the caller can clean up.
         """
-        setup_challenges: list[tuple[str, str, str]] = []
         errors: list[tuple[str, Exception]] = []
 
         logger.info(
@@ -1125,8 +1122,6 @@ class AcmeClient:
                 domain,
                 f"Challenge setup failed: {error}",
             )
-
-        return setup_challenges
 
     def _cleanup_challenges_sequential(
         self,
