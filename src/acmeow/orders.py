@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from acmeow.ari import _parse_timestamp
 from acmeow.enums import OrderStatus
 
 logger = logging.getLogger(__name__)
@@ -196,14 +197,10 @@ class OrderManager:
 
             expires = None
             if "expires" in data and data["expires"]:
-                try:
-                    expires_str = data["expires"]
-                    # Handle both ISO format and RFC 3339
-                    if expires_str.endswith("Z"):
-                        expires_str = expires_str[:-1] + "+00:00"
-                    expires = datetime.fromisoformat(expires_str)
-                except (ValueError, TypeError):
-                    pass
+                # RFC 3339, with any number of fractional digits: the shared
+                # parser also copes with Python 3.10's fromisoformat limits.
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
+                    expires = _parse_timestamp(data["expires"])
 
             return OrderInfo(
                 url=data.get("url", ""),
