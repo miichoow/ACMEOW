@@ -1631,6 +1631,8 @@ class AcmeClient:
 
         Raises:
             AcmeAuthenticationError: If not authenticated or update fails.
+            AcmeConfigurationError: If the address cannot go in a single
+                ``mailto`` contact (RFC 8555 section 7.3).
         """
         if not self._account or not self._account.uri:
             raise AcmeAuthenticationError("Account not created")
@@ -1639,6 +1641,10 @@ class AcmeClient:
             email = self._email
         if email is None:
             raise AcmeConfigurationError("No email given and the account has no contact")
+        # RFC 8555 section 7.3: a mailto contact MUST NOT carry hfields or more
+        # than one addr-spec, so the address is checked as at registration.
+        if not Account._is_valid_email(email):
+            raise AcmeConfigurationError(f"Invalid email address: {email}")
 
         logger.info("Updating account contact to: %s", email)
 

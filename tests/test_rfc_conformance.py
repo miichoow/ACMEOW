@@ -767,6 +767,26 @@ class TestMailtoContact:
     def test_plain_address_is_accepted(self, email: str, tmp_path: Path) -> None:
         assert Account(email, tmp_path, "https://acme.test/dir").contact == f"mailto:{email}"
 
+    @pytest.mark.parametrize(
+        "email",
+        ["admin@example.com?subject=hello", "admin@example.com,other@example.com"],
+    )
+    def test_update_account_rejects_invalid_contact(self, email: str, tmp_path: Path) -> None:
+        """RFC 8555 s7.3: the update request is held to the same rule as registration."""
+        client = _client_with_authz(tmp_path)
+        client._http.post = MagicMock()  # type: ignore[method-assign]
+        with pytest.raises(AcmeConfigurationError):
+            client.update_account(email)
+        client._http.post.assert_not_called()
+
+    def test_update_account_sends_plain_address(self, tmp_path: Path) -> None:
+        client = _client_with_authz(tmp_path)
+        reply = MagicMock()
+        reply.json.return_value = {"status": "valid"}
+        client._http.post = MagicMock(return_value=reply)  # type: ignore[method-assign]
+        client.update_account("new@example.com")
+        assert client._http.post.call_args.args[1] == {"contact": ["mailto:new@example.com"]}
+
 
 # --------------------------------------------------------------------------
 # RFC 8555 section 7.4: the CSR requests exactly the order's identifiers
