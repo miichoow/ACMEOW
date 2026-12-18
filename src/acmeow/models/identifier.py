@@ -5,9 +5,11 @@ Represents identifiers (domains, IPs) that certificates are issued for.
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass
 
 from acmeow.enums import IdentifierType
+from acmeow.exceptions import AcmeConfigurationError
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,9 +20,17 @@ class Identifier:
     They are immutable to ensure consistency throughout the certificate
     issuance process.
 
+    The value of an ``ip`` identifier is normalised to the textual form
+    required by RFC 8738 section 3: dotted decimal for IPv4 and the canonical
+    form of RFC 5952 section 4 for IPv6 (lowercase, longest zero run
+    compressed), so ``2001:DB8:0:0:0:0:0:1`` becomes ``2001:db8::1``.
+
     Args:
         type: The type of identifier (DNS or IP).
         value: The identifier value (e.g., "example.com" or "192.168.1.1").
+
+    Raises:
+        AcmeConfigurationError: If an ``ip`` identifier is not a valid IP address.
 
     Examples:
         >>> domain = Identifier(IdentifierType.DNS, "example.com")
@@ -29,6 +39,14 @@ class Identifier:
 
     type: IdentifierType
     value: str
+
+    def __post_init__(self) -> None:
+        if self.type is IdentifierType.IP:
+            try:
+                canonical = str(ipaddress.ip_address(self.value))
+            except ValueError as e:
+                raise AcmeConfigurationError(f"Invalid IP address identifier: {self.value!r}") from e
+            object.__setattr__(self, "value", canonical)
 
     def to_dict(self) -> dict[str, str]:
         """Convert to dictionary for ACME requests.

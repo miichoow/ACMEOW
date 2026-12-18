@@ -129,3 +129,44 @@ class TestLongIdentifiers:
         assert len(cert.subject) == 0
         assert _san(cert_pem).get_values_for_type(x509.DNSName) == [LONG_NAME]
         assert validate_tls_alpn_certificate(cert_pem, LONG_NAME, "tok.thumb")
+
+
+# --------------------------------------------------------------------------
+# RFC 8738 section 3 / RFC 5952 section 4: canonical text form of ip identifiers
+# --------------------------------------------------------------------------
+
+
+class TestIpIdentifierCanonicalForm:
+    @pytest.mark.parametrize(
+        ("given", "expected"),
+        [
+            ("2001:DB8:0:0:0:0:0:1", "2001:db8::1"),
+            ("2001:0db8:0000:0000:0000:0000:0000:0001", "2001:db8::1"),
+            ("2001:db8:0:0:1:0:0:1", "2001:db8::1:0:0:1"),
+            ("::1", "::1"),
+            ("192.0.2.1", "192.0.2.1"),
+        ],
+    )
+    def test_value_is_canonicalised(self, given: str, expected: str) -> None:
+        from acmeow import Identifier, IdentifierType
+
+        assert Identifier.ip(given).value == expected
+        assert Identifier(IdentifierType.IP, given).to_dict() == {"type": "ip", "value": expected}
+
+    def test_from_dict_is_canonicalised(self) -> None:
+        from acmeow import Identifier
+
+        ident = Identifier.from_dict({"type": "ip", "value": "2001:DB8::1"})
+        assert ident.value == "2001:db8::1"
+
+    @pytest.mark.parametrize("bad", ["example.com", "999.1.1.1", "192.168.001.001", ""])
+    def test_invalid_ip_is_rejected(self, bad: str) -> None:
+        from acmeow import AcmeConfigurationError, Identifier
+
+        with pytest.raises(AcmeConfigurationError, match="Invalid IP"):
+            Identifier.ip(bad)
+
+    def test_dns_identifier_is_left_untouched(self) -> None:
+        from acmeow import Identifier
+
+        assert Identifier.dns("Example.COM").value == "Example.COM"
