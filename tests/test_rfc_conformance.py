@@ -447,7 +447,16 @@ class TestPollingFollowsRetryAfter:
             client._poll_order()
         sleep.assert_called_once_with(2)
 
-    @pytest.mark.parametrize(("header", "expected"), [("0", 1.0), ("300", 300.0), ("86400", 600.0)])
+    @pytest.mark.parametrize(
+        ("header", "expected"),
+        [
+            ("0", 1.0),
+            ("300", 300.0),
+            ("3600", 3600.0),  # RFC 8555 section 7.1.6: not polled before the time given
+            ("86400", 86400.0),
+            ("604800", 86400.0),
+        ],
+    )
     def test_suggested_delay_is_bounded(self, tmp_path: Path, header: str, expected: float) -> None:
         client = _client_with_authz(tmp_path)
         processing = _json_response({"status": "processing", "finalize": "f"}, header)
