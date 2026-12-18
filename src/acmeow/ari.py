@@ -19,7 +19,7 @@ from cryptography import x509
 from acmeow._internal.encoding import base64url_encode
 from acmeow.exceptions import AcmeCertificateError, AcmeNetworkError
 
-__all__ = ["RenewalInfo", "compute_cert_id"]
+__all__ = ["RenewalInfo", "compute_cert_id", "is_certificate_expired"]
 
 
 def _load_certificate(cert: str | bytes | x509.Certificate) -> x509.Certificate:
@@ -32,6 +32,15 @@ def _load_certificate(cert: str | bytes | x509.Certificate) -> x509.Certificate:
         return x509.load_pem_x509_certificate(data)
     except ValueError as e:
         raise AcmeCertificateError(f"Invalid certificate PEM: {e}") from e
+
+
+def is_certificate_expired(cert: str | bytes | x509.Certificate) -> bool:
+    """Whether the certificate's ``notAfter`` has passed.
+
+    RFC 9773 section 4.3 forbids checking RenewalInfo for an expired certificate.
+    """
+    certificate = _load_certificate(cert)
+    return certificate.not_valid_after_utc <= datetime.now(timezone.utc)
 
 
 def _serial_to_der_bytes(serial: int) -> bytes:

@@ -35,7 +35,7 @@ from acmeow._internal.http import (
     parse_alternate_links,
     parse_retry_after,
 )
-from acmeow.ari import RenewalInfo, compute_cert_id
+from acmeow.ari import RenewalInfo, compute_cert_id, is_certificate_expired
 from acmeow.enums import (
     AuthorizationStatus,
     ChallengeType,
@@ -425,13 +425,19 @@ class AcmeClient:
 
         Raises:
             AcmeConfigurationError: If the server does not support ARI.
-            AcmeCertificateError: If the certificate cannot be identified.
+            AcmeCertificateError: If the certificate cannot be identified, or
+                has expired (RFC 9773 section 4.3 forbids checking it then).
             AcmeServerError: If the server returns an error.
             AcmeNetworkError: If the response is malformed.
         """
         base_url = self._directory.get("renewalInfo")
         if not base_url:
             raise AcmeConfigurationError("Server does not support ACME Renewal Information (ARI)")
+
+        if is_certificate_expired(cert):
+            raise AcmeCertificateError(
+                "Certificate has expired; RenewalInfo must not be checked for it (RFC 9773 section 4.3)"
+            )
 
         cert_id = compute_cert_id(cert)
         response = self._http.get(f"{base_url.rstrip('/')}/{cert_id}")

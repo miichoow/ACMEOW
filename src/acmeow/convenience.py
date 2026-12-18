@@ -474,7 +474,8 @@ def renew_if_needed(
     # Ask the CA first (ARI); None means "no answer", fall back to expiry.
     ari_due: bool | None = None
     replaces: str | None = None
-    if use_ari:
+    # RFC 9773 section 4.3: never check RenewalInfo for an expired certificate.
+    if use_ari and not info.is_expired:
         ari_due, replaces = _check_ari(
             cert_pem, server_url, email, storage_path, client_kwargs
         )

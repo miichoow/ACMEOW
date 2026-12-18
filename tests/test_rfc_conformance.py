@@ -357,7 +357,10 @@ class TestRetryAfterParsing:
             "suggestedWindow": {"start": "2030-01-01T00:00:00Z", "end": "2030-01-02T00:00:00Z"}
         }
         client._http.get = MagicMock(return_value=response)  # type: ignore[method-assign]
-        with patch("acmeow.client.compute_cert_id", return_value="aaa.bbb"):
+        with (
+            patch("acmeow.client.compute_cert_id", return_value="aaa.bbb"),
+            patch("acmeow.client.is_certificate_expired", return_value=False),
+        ):
             info = client.get_renewal_info("pem")
         assert info.retry_after == 0.0
 
@@ -817,3 +820,69 @@ class TestAriWindowValidity:
             RenewalInfo.from_dict(
                 {"suggestedWindow": {"start": "2027-01-01T00:00:00Z", "end": end}}, "a.b"
             )
+
+
+# --------------------------------------------------------------------------
+# RFC 9773 section 4.3: no RenewalInfo check for an expired certificate
+# --------------------------------------------------------------------------
+
+
+def _leaf_pem(days_left: int) -> str:
+    from datetime import timedelta
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "a.example")])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=90))
+        .not_valid_after(now + timedelta(days=days_left))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("a.example")]), critical=False)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), critical=False
+        )
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+class TestAriNotCheckedAfterExpiry:
+    def test_get_renewal_info_refuses_expired_certificate(self) -> None:
+        from acmeow.exceptions import AcmeCertificateError
+
+        client = object.__new__(AcmeClient)
+        client._directory = {"renewalInfo": "https://acme.test/renewalInfo"}
+        client._http = MagicMock()
+        with pytest.raises(AcmeCertificateError, match="expired"):
+            client.get_renewal_info(_leaf_pem(-1))
+        client._http.get.assert_not_called()
+
+    def test_renew_if_needed_skips_ari_for_expired_certificate(self, tmp_path: Path) -> None:
+        from acmeow.convenience import renew_if_needed
+
+        cert_path = tmp_path / "c.pem"
+        cert_path.write_text(_leaf_pem(-1))
+        with patch("acmeow.convenience._check_ari") as check, patch(
+            "acmeow.convenience.quick_issue", return_value=("C", "K")
+        ):
+            renewed, _, _ = renew_if_needed(cert_path, tmp_path / "k.pem", None, MagicMock())
+        check.assert_not_called()
+        assert renewed
+
+    def test_renew_if_needed_still_uses_ari_for_valid_certificate(self, tmp_path: Path) -> None:
+        from acmeow.convenience import renew_if_needed
+
+        cert_path = tmp_path / "c.pem"
+        cert_path.write_text(_leaf_pem(60))
+        with patch("acmeow.convenience._check_ari", return_value=(False, None)) as check:
+            renewed, _, _ = renew_if_needed(cert_path, tmp_path / "k.pem", None, MagicMock())
+        check.assert_called_once()
+        assert not renewed
