@@ -50,10 +50,18 @@ class Identifier:
     def __post_init__(self) -> None:
         if self.type is IdentifierType.IP:
             try:
-                canonical = str(ipaddress.ip_address(self.value))
+                address = ipaddress.ip_address(self.value)
             except ValueError as e:
                 raise AcmeConfigurationError(f"Invalid IP address identifier: {self.value!r}") from e
-            object.__setattr__(self, "value", canonical)
+            # RFC 8738 section 3: the value is the RFC 5952 section 4 text form,
+            # which has no zone index (RFC 4007 "%zone"); a zone is meaningless
+            # off the local link and cannot appear in an iPAddress SAN.
+            if isinstance(address, ipaddress.IPv6Address) and address.scope_id is not None:
+                raise AcmeConfigurationError(
+                    f"IP address identifier must not have a zone index: {self.value!r} "
+                    "(RFC 8738 section 3)"
+                )
+            object.__setattr__(self, "value", str(address))
         elif self.type is IdentifierType.DNS and not self.value.isascii():
             # RFC 8555 sections 5 and 7.1.4: the name is sent as it would appear
             # in a certificate (RFC 5280 section 7 as updated by RFC 9549), i.e.

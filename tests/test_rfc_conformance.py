@@ -178,6 +178,26 @@ class TestIpIdentifierCanonicalForm:
         with pytest.raises(AcmeConfigurationError, match="Invalid IP"):
             Identifier.ip(bad)
 
+    @pytest.mark.parametrize("scoped", ["fe80::1%eth0", "fe80::1%1", "FE80::1%25eth0"])
+    def test_ipv6_zone_index_is_rejected(self, scoped: str) -> None:
+        """RFC 8738 section 3: the value is the RFC 5952 section 4 text form, which has no zone."""
+        from acmeow import AcmeConfigurationError, Identifier, IdentifierType
+
+        with pytest.raises(AcmeConfigurationError, match="zone"):
+            Identifier.ip(scoped)
+        with pytest.raises(AcmeConfigurationError, match="zone"):
+            Identifier.from_dict({"type": "ip", "value": scoped})
+        with pytest.raises(AcmeConfigurationError, match="zone"):
+            Identifier(IdentifierType.IP, scoped)
+
+    def test_convenience_rejects_ipv6_zone_index(self) -> None:
+        """RFC 8738 section 3: quick_issue must not send an address with a zone."""
+        from acmeow import AcmeConfigurationError
+        from acmeow.convenience import _identifier
+
+        with pytest.raises(AcmeConfigurationError, match="zone"):
+            _identifier("fe80::1%eth0")
+
     def test_dns_identifier_is_left_untouched(self) -> None:
         from acmeow import Identifier
 
