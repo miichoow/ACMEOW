@@ -205,6 +205,10 @@ class AcmeClient:
 
         # Current order
         self._order: Order | None = None
+        # Whether the current order is saved to disk (create_order(save=...)).
+        # An order that is not saved must never touch the saved one, nor its key.
+        self._persist_order = True
+        self._memory_key_pem: str | None = None
 
         # External Account Binding (EAB)
         self._eab_kid: str | None = None
@@ -603,6 +607,8 @@ class AcmeClient:
         # Parse response
         data = response.json()
         self._order = Order.from_dict(data, order_url)
+        self._persist_order = save
+        self._memory_key_pem = None
 
         # Fetch authorizations
         self._fetch_authorizations()
@@ -660,7 +666,7 @@ class AcmeClient:
 
     def _save_order(self) -> None:
         """Save current order state to disk for recovery."""
-        if not self._order:
+        if not self._order or not self._persist_order:
             return
 
         order_path = self._get_order_path()
@@ -715,6 +721,9 @@ class AcmeClient:
                 replaces=order_data.get("replaces"),
             )
 
+            self._persist_order = True
+            self._memory_key_pem = None
+
             # Refresh from server to get current status
             self._refresh_order()
             self._fetch_authorizations()
@@ -748,6 +757,9 @@ class AcmeClient:
 
     def _clear_order(self) -> None:
         """Clear saved order state."""
+        self._memory_key_pem = None
+        if not self._persist_order:
+            return
         self._get_order_path().unlink(missing_ok=True)
         self._get_pending_key_path().unlink(missing_ok=True)
 
@@ -1451,7 +1463,9 @@ class AcmeClient:
             logger.info("Using externally provided CSR")
             # The caller holds the key: drop any key left by an earlier
             # internally generated CSR so it is never returned for this order.
-            self._get_pending_key_path().unlink(missing_ok=True)
+            if self._persist_order:
+                self._get_pending_key_path().unlink(missing_ok=True)
+            self._memory_key_pem = None
         else:
             # Generate key and CSR
             logger.info("Generating %s key and CSR", key_type.value)
@@ -1465,10 +1479,15 @@ class AcmeClient:
             # Keep the private key next to the order, not in certificates/:
             # the existing certificate and key there stay a matching pair if
             # finalization fails. get_certificate moves it into place.
-            pending_key_path = self._get_pending_key_path()
-            pending_key_path.parent.mkdir(parents=True, exist_ok=True)
-            pending_key_path.write_bytes(serialize_private_key(cert_key))
-            logger.info("Certificate key saved to %s", pending_key_path)
+            if self._persist_order:
+                pending_key_path = self._get_pending_key_path()
+                pending_key_path.parent.mkdir(parents=True, exist_ok=True)
+                pending_key_path.write_bytes(serialize_private_key(cert_key))
+                logger.info("Certificate key saved to %s", pending_key_path)
+            else:
+                # Not saved: the key stays in memory, the saved order's key
+                # file belongs to another order and is left alone.
+                self._memory_key_pem = serialize_private_key(cert_key).decode("ascii")
 
         # Submit CSR
         payload = {"csr": base64url_encode(csr_der)}
@@ -1650,7 +1669,11 @@ class AcmeClient:
         # new certificate, where it would look like that certificate's key.
         key_pem: str | None = None
         pending_key_path = self._get_pending_key_path()
-        if pending_key_path.exists():
+        if self._memory_key_pem is not None:
+            key_pem = self._memory_key_pem
+            key_path.write_text(key_pem)
+            logger.info("Certificate key saved to %s", key_path)
+        elif self._persist_order and pending_key_path.exists():
             key_pem = pending_key_path.read_text()
             key_path.write_text(key_pem)
             logger.info("Certificate key saved to %s", key_path)

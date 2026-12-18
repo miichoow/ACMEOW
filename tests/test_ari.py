@@ -87,7 +87,7 @@ def capture_order_payload(client: AcmeClient, **kwargs: Any) -> dict[str, Any]:
     }
     with patch.object(client._http, "post", return_value=order_response) as post, \
          patch.object(client, "_fetch_authorizations"):
-        order = client.create_order([Identifier.dns("example.com")], save=False, **kwargs)
+        order = client.create_order([Identifier.dns("example.com")], **{"save": False, **kwargs})
     assert order.profile == kwargs.get("profile")
     return post.call_args.args[1]
 
@@ -264,8 +264,7 @@ class TestClientProfiles:
 
     def test_profile_persisted_with_order(self, temp_storage: Path) -> None:
         client = make_client(temp_storage, self.PROFILES)
-        capture_order_payload(client, profile="tlsserver")
-        client._save_order()
+        capture_order_payload(client, profile="tlsserver", save=True)
         saved = (temp_storage / "orders" / "current_order.json").read_text()
         assert '"profile": "tlsserver"' in saved
 
