@@ -212,7 +212,7 @@ class TestRetryBehavior:
         nonce_response = MagicMock(headers={"Replay-Nonce": "nonce"})
         rate_limit_response = MagicMock(
             status_code=429,
-            headers={"Replay-Nonce": "nonce", "Retry-After": "0.05"},
+            headers={"Replay-Nonce": "nonce", "Retry-After": "2"},
         )
         success_response = MagicMock(
             status_code=200,
@@ -223,17 +223,16 @@ class TestRetryBehavior:
             with patch.object(client._session, "post") as mock_post:
                 mock_post.side_effect = [rate_limit_response, success_response]
 
-                start = time.time()
-                response = client.post(
-                    "https://acme.test/resource",
-                    {"data": "test"},
-                    key,
-                    kid="https://acme.test/acct/1",
-                )
-                elapsed = time.time() - start
+                with patch("acmeow._internal.http.time.sleep") as sleep:
+                    response = client.post(
+                        "https://acme.test/resource",
+                        {"data": "test"},
+                        key,
+                        kid="https://acme.test/acct/1",
+                    )
 
-                # Should have waited at least the Retry-After time
-                assert elapsed >= 0.05
+                # Should have waited the Retry-After time, not the backoff delay
+                sleep.assert_called_once_with(2.0)
                 assert response.status_code == 200
 
 

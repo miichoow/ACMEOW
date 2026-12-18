@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import ssl
 import threading
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import requests
@@ -58,6 +61,37 @@ class _NoVerifyAdapter(HTTPAdapter):
     def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
         kwargs["ssl_context"] = _make_no_verify_ctx()
         super().init_poolmanager(*args, **kwargs)  # type: ignore[no-untyped-call, unused-ignore]
+
+
+_DELAY_SECONDS_RE = re.compile(r"[0-9]+")
+
+
+def parse_retry_after(value: object, now: datetime | None = None) -> float | None:
+    """Parse a ``Retry-After`` header value (RFC 9110 section 10.2.3).
+
+    The value is either ``delay-seconds`` (``1*DIGIT``) or an ``HTTP-date``.
+
+    Args:
+        value: Raw header value. Anything that is not a string is ignored.
+        now: Current time, for testing. Defaults to the current UTC time.
+
+    Returns:
+        The delay in seconds (never negative), or None if the value is absent
+        or malformed. A date in the past gives 0.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if _DELAY_SECONDS_RE.fullmatch(text):
+        return float(text)
+    try:
+        moment = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    return max(0.0, (moment - current).total_seconds())
 
 
 # HTTP status codes that trigger retry
@@ -261,15 +295,14 @@ class AcmeHttpClient:
         Returns:
             Delay in seconds, or None if header not present.
         """
-        retry_after = response.headers.get("Retry-After")
-        if retry_after is None:
-            return None
+        return parse_retry_after(response.headers.get("Retry-After"))
 
-        try:
-            return float(retry_after)
-        except ValueError:
-            # Retry-After might be a date, ignore it
-            return None
+    def _retry_delay(self, response: requests.Response, attempt: int) -> float:
+        """Delay before retrying: the server's Retry-After (capped), else backoff."""
+        retry_after = self._get_retry_after(response)
+        if retry_after is not None:
+            return min(retry_after, self._retry_config.max_delay)
+        return self._retry_config.get_delay(attempt)
 
     def get(self, url: str) -> requests.Response:
         """Make an unauthenticated GET request with retry.
@@ -297,9 +330,7 @@ class AcmeHttpClient:
                 # Track the last retryable response for error reporting on exhaustion
                 last_response = response
 
-                # Check for Retry-After header
-                retry_after = self._get_retry_after(response)
-                delay = retry_after or self._retry_config.get_delay(attempt)
+                delay = self._retry_delay(response, attempt)
 
                 logger.warning(
                     "GET %s returned %d, retrying in %.1fs (attempt %d/%d)",
@@ -419,8 +450,7 @@ class AcmeHttpClient:
 
                 # Check if we should retry
                 if self._should_retry(response, None):
-                    retry_after = self._get_retry_after(response)
-                    delay = retry_after or self._retry_config.get_delay(attempt)
+                    delay = self._retry_delay(response, attempt)
 
                     logger.warning(
                         "POST %s returned %d, retrying in %.1fs (attempt %d/%d)",

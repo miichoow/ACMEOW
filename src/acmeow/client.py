@@ -29,7 +29,7 @@ from acmeow._internal.crypto import (
 )
 from acmeow._internal.dns import DnsConfig, DnsVerifier
 from acmeow._internal.encoding import base64url_encode, base64url_encode_json
-from acmeow._internal.http import AcmeHttpClient, RetryConfig
+from acmeow._internal.http import AcmeHttpClient, RetryConfig, parse_retry_after
 from acmeow.ari import RenewalInfo, compute_cert_id
 from acmeow.enums import (
     AuthorizationStatus,
@@ -419,13 +419,7 @@ class AcmeClient:
         except ValueError as e:
             raise AcmeNetworkError(f"Invalid renewal info response: {e}", e) from e
 
-        retry_after: float | None = None
-        header = response.headers.get("Retry-After")
-        if header is not None:
-            try:
-                retry_after = float(header)
-            except ValueError:
-                retry_after = None
+        retry_after = parse_retry_after(response.headers.get("Retry-After"))
 
         info = RenewalInfo.from_dict(data, cert_id, retry_after)
         logger.info(

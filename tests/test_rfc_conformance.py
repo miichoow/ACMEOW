@@ -7,6 +7,7 @@ docstring of each test.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from cryptography import x509
 from cryptography.x509.oid import ExtensionOID
 
 from acmeow import AcmeClient
+from acmeow._internal.http import AcmeHttpClient, RetryConfig, parse_retry_after
 from acmeow.handlers.tls_alpn import (
     FileTlsAlpnHandler,
     generate_tls_alpn_certificate,
@@ -258,3 +260,95 @@ class TestAuthorizationFinalStates:
         with patch("acmeow.client.time.sleep") as sleep:
             client._poll_authorizations()
         assert sleep.call_count == 1
+
+
+# --------------------------------------------------------------------------
+# RFC 9110 section 10.2.3: Retry-After is delay-seconds or an HTTP-date
+# --------------------------------------------------------------------------
+
+
+class TestRetryAfterParsing:
+    NOW = datetime(2030, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+    @pytest.mark.parametrize(("value", "expected"), [("0", 0.0), ("120", 120.0), (" 7 ", 7.0)])
+    def test_delay_seconds(self, value: str, expected: float) -> None:
+        assert parse_retry_after(value) == expected
+
+    def test_http_date_is_converted_to_seconds(self) -> None:
+        assert parse_retry_after("Tue, 01 Jan 2030 12:02:00 GMT", now=self.NOW) == 120.0
+
+    def test_http_date_in_the_past_is_zero(self) -> None:
+        assert parse_retry_after("Fri, 31 Dec 1999 23:59:59 GMT", now=self.NOW) == 0.0
+
+    @pytest.mark.parametrize("value", ["-1", "1.5", "inf", "nan", "1e3", "soon", "", "١٢٣", None, 5])
+    def test_malformed_values_are_ignored(self, value: object) -> None:
+        assert parse_retry_after(value) is None
+
+    def test_http_client_reads_http_date(self) -> None:
+        from unittest.mock import MagicMock
+
+        response = MagicMock()
+        response.headers = {"Retry-After": "Fri, 31 Dec 1999 23:59:59 GMT"}
+        assert AcmeHttpClient()._get_retry_after(response) == 0.0
+
+    def test_rate_limit_error_keeps_http_date_retry_after(self) -> None:
+        from unittest.mock import MagicMock
+
+        from acmeow import AcmeRateLimitError
+
+        response = MagicMock()
+        response.status_code = 429
+        response.headers = {"Retry-After": "30"}
+        response.json.return_value = {
+            "type": "urn:ietf:params:acme:error:rateLimited",
+            "detail": "slow down",
+        }
+        with pytest.raises(AcmeRateLimitError) as info:
+            AcmeHttpClient()._handle_error_response(response)
+        assert info.value.retry_after == 30.0
+
+    def test_negative_retry_after_does_not_crash_the_retry_loop(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        http = AcmeHttpClient(retry_config=RetryConfig(max_retries=1, jitter=False))
+        busy = MagicMock(status_code=503, headers={"Retry-After": "-1"})
+        busy.json.side_effect = ValueError
+        busy.text = "busy"
+        ok = MagicMock(status_code=200, headers={})
+        with (
+            patch.object(http._session, "get", side_effect=[busy, ok]),
+            patch("acmeow._internal.http.time.sleep") as sleep,
+        ):
+            assert http.get("https://acme.test/dir") is ok
+        sleep.assert_called_once_with(1.0)  # falls back to the backoff delay
+
+    def test_huge_retry_after_is_capped_by_max_delay(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        http = AcmeHttpClient(retry_config=RetryConfig(max_retries=1, max_delay=60.0))
+        busy = MagicMock(status_code=503, headers={"Retry-After": "86400"})
+        busy.json.side_effect = ValueError
+        busy.text = "busy"
+        ok = MagicMock(status_code=200, headers={})
+        with (
+            patch.object(http._session, "get", side_effect=[busy, ok]),
+            patch("acmeow._internal.http.time.sleep") as sleep,
+        ):
+            http.get("https://acme.test/dir")
+        sleep.assert_called_once_with(60.0)
+
+    def test_renewal_info_reads_http_date(self, tmp_path: Path) -> None:
+        from unittest.mock import MagicMock, patch
+
+        with patch.object(AcmeClient, "_fetch_directory"):
+            client = AcmeClient("https://acme.test/dir", "a@example.com", tmp_path)
+        client._directory = {"renewalInfo": "https://acme.test/ari"}
+        response = MagicMock(status_code=200)
+        response.headers = {"Retry-After": "Fri, 31 Dec 1999 23:59:59 GMT"}
+        response.json.return_value = {
+            "suggestedWindow": {"start": "2030-01-01T00:00:00Z", "end": "2030-01-02T00:00:00Z"}
+        }
+        client._http.get = MagicMock(return_value=response)  # type: ignore[method-assign]
+        with patch("acmeow.client.compute_cert_id", return_value="aaa.bbb"):
+            info = client.get_renewal_info("pem")
+        assert info.retry_after == 0.0
