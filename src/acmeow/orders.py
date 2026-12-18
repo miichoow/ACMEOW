@@ -6,6 +6,7 @@ Provides utilities for listing, cleaning up, and managing certificate orders.
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
 import logging
 from dataclasses import dataclass
@@ -16,6 +17,19 @@ from typing import Any
 from acmeow.enums import OrderStatus
 
 logger = logging.getLogger(__name__)
+
+
+def _identifier_dict(value: str) -> dict[str, str]:
+    """Saved form of an identifier: ``ip`` for an IP address (RFC 8738), else ``dns``.
+
+    AcmeClient resumes an order from these entries, so an address saved as
+    ``dns`` would come back as a DNS name and be requested as a dNSName.
+    """
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return {"type": "dns", "value": value}
+    return {"type": "ip", "value": value}
 
 
 @dataclass
@@ -338,7 +352,8 @@ class OrderManager:
         Args:
             url: The ACME order URL.
             status: Current order status.
-            domains: List of domain names.
+            domains: List of domain names and IP addresses. IP addresses are
+                saved as ``ip`` identifiers (RFC 8738), names as ``dns``.
             finalize_url: URL for finalizing the order.
             expires: Order expiration timestamp.
             certificate_url: URL for downloading the certificate.
@@ -352,7 +367,7 @@ class OrderManager:
         order_data = {
             "url": url,
             "status": status.value,
-            "identifiers": [{"type": "dns", "value": d} for d in domains],
+            "identifiers": [_identifier_dict(d) for d in domains],
             "finalize_url": finalize_url,
             "expires": expires,
             "certificate_url": certificate_url,
