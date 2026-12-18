@@ -282,11 +282,14 @@ class TestCreateCsr:
 
     def test_csr_custom_common_name(self):
         """Test CSR with custom common name."""
+        from cryptography.x509.oid import NameOID
+
         key = generate_private_key(KeyType.EC256)
-        identifiers = [Identifier.dns("example.com")]
+        identifiers = [Identifier.dns("example.com"), Identifier.dns("custom.example.com")]
         csr_der = create_csr(identifiers, key, common_name="custom.example.com")
         csr = load_der_x509_csr(csr_der)
-        assert csr is not None
+        cn_attrs = csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+        assert [a.value for a in cn_attrs] == ["custom.example.com"]
 
     def test_csr_with_rsa_key(self):
         """Test CSR with RSA key."""

@@ -219,14 +219,16 @@ def create_csr(
     Args:
         identifiers: List of identifiers (domains/IPs) for the certificate.
         key: Private key for signing the CSR.
-        common_name: Optional CN override (defaults to first identifier).
+        common_name: Optional CN override (defaults to first identifier). It
+            must be one of ``identifiers``.
 
     Returns:
         DER-encoded CSR bytes.
 
     Raises:
         AcmeConfigurationError: If no identifiers are provided, or an explicit
-            ``common_name`` is longer than 64 characters.
+            ``common_name`` is longer than 64 characters or is not one of the
+            identifiers.
     """
     if not identifiers:
         raise AcmeConfigurationError("At least one identifier is required for CSR")
@@ -237,6 +239,13 @@ def create_csr(
             raise AcmeConfigurationError(
                 f"common_name is {len(common_name)} characters; "
                 f"the maximum is {MAX_COMMON_NAME_LENGTH} (RFC 5280)"
+            )
+        # RFC 8555 section 7.4: the CSR MUST request exactly the order's
+        # identifiers, so a CN that is not one of them is refused.
+        if common_name not in {i.value for i in identifiers}:
+            raise AcmeConfigurationError(
+                f"common_name {common_name!r} is not one of the order identifiers "
+                "(RFC 8555 section 7.4)"
             )
         cn = common_name
     else:

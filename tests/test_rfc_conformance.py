@@ -712,3 +712,22 @@ class TestMailtoContact:
     @pytest.mark.parametrize("email", ["admin@example.com", "first.last+tag@sub.example.org"])
     def test_plain_address_is_accepted(self, email: str, tmp_path: Path) -> None:
         assert Account(email, tmp_path, "https://acme.test/dir").contact == f"mailto:{email}"
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 7.4: the CSR requests exactly the order's identifiers
+# --------------------------------------------------------------------------
+
+
+class TestCsrMatchesOrderIdentifiers:
+    def test_common_name_outside_the_order_is_rejected(self) -> None:
+        """RFC 8555 s7.4: the CSR MUST indicate the exact same set of identifiers."""
+        from acmeow import Identifier, KeyType
+        from acmeow._internal.crypto import create_csr, generate_private_key
+
+        with pytest.raises(AcmeConfigurationError, match="order identifiers"):
+            create_csr(
+                [Identifier.dns("a.example")],
+                generate_private_key(KeyType.EC256),
+                common_name="b.example",
+            )
