@@ -408,11 +408,16 @@ class TestDnsProviderPersistHandler:
 
     def test_setup_replaces_stale_record(self):
         """A leftover record at the same name is removed first."""
-        stale = DnsRecord("_validation-persist.example.com", "TXT", "old", 3600, id="old-1")
+        stale = DnsRecord(
+            "_validation-persist.example.com", "TXT", "ca.example; accountdigest=sha-256/old",
+            3600, id="old-1",
+        )
         provider = self._provider(existing=[stale])
         handler = DnsProviderPersistHandler(provider)
 
-        handler.setup("example.com", "_validation-persist.example.com", "new")
+        handler.setup(
+            "example.com", "_validation-persist.example.com", "ca.example; accountdigest=sha-256/new"
+        )
 
         provider.delete_record.assert_called_once_with("example.com", stale)
 

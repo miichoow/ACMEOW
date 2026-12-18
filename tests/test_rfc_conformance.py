@@ -1391,3 +1391,48 @@ class TestDomainAndWildcardRecords:
 
         handler.cleanup("example.com", "tokB")
         assert fake_route53.rrsets == {}
+
+
+# --------------------------------------------------------------------------
+# draft-ietf-acme-dns-persist-04 section 4.3.1: records of several CAs coexist
+# --------------------------------------------------------------------------
+
+
+class TestPersistRecordsOfOtherIssuers:
+    NAME = "_validation-persist.example.org"
+
+    def _provider(self, existing: list[tuple[str, str]]) -> MagicMock:
+        from acmeow.dns.base import DnsRecord
+
+        provider = MagicMock()
+        provider.propagation_delay = 0
+        provider.get_zone_for_domain.side_effect = lambda d: d
+        provider.list_records.return_value = [
+            DnsRecord(self.NAME, "TXT", value, 3600, id=rid) for rid, value in existing
+        ]
+        provider.create_record.return_value = DnsRecord(self.NAME, "TXT", "x", 3600, id="new")
+        return provider
+
+    def test_record_for_another_issuer_is_kept(self) -> None:
+        """Draft s4.3.1: each record is an independent authorization for its issuer."""
+        from acmeow.dns.persist_handler import DnsProviderPersistHandler
+
+        provider = self._provider([("1", "other-ca.example; accountdigest=sha-256/AAAA")])
+        handler = DnsProviderPersistHandler(provider)
+        handler.setup("example.org", self.NAME, "ca.example; accountdigest=sha-256/BBBB")
+        provider.delete_record.assert_not_called()
+        provider.create_record.assert_called_once()
+
+    def test_only_the_same_issuers_stale_record_is_replaced(self) -> None:
+        from acmeow.dns.persist_handler import DnsProviderPersistHandler
+
+        provider = self._provider(
+            [
+                ("1", "other-ca.example; accountdigest=sha-256/AAAA"),
+                ("2", "ca.example; accountdigest=sha-256/OLD; policy=wildcard"),
+            ]
+        )
+        handler = DnsProviderPersistHandler(provider)
+        handler.setup("example.org", self.NAME, "ca.example; accountdigest=sha-256/NEW")
+        deleted = [c.args[1].id for c in provider.delete_record.call_args_list]
+        assert deleted == ["2"]

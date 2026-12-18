@@ -17,6 +17,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _issuer_of(record_value: str) -> str:
+    """Issuer Domain Name of an issue-value: the text before the first ";"."""
+    return record_value.split(";", 1)[0].strip()
+
+
 class DnsProviderPersistHandler(DnsPersistHandler):
     """DNS-PERSIST-01 handler that publishes records through a DNS provider.
 
@@ -25,10 +30,12 @@ class DnsProviderPersistHandler(DnsPersistHandler):
         ttl: Time to live for the published record. Default 3600. This is
             higher than the DNS-01 default because the record is long-lived.
         persist: Whether to keep the record after validation. Default True.
-        replace_existing: Whether to delete a pre-existing record at the
-            validation name before publishing. Default True, so that a record
-            left by an earlier issuance does not accumulate duplicates.
-            Requires the provider to implement ``list_records``.
+        replace_existing: Whether to delete a pre-existing record for the same
+            Issuer Domain Name at the validation name before publishing.
+            Default True, so that a record left by an earlier issuance does not
+            accumulate duplicates. Records naming another issuer are always
+            kept: each one authorizes its own CA (draft-ietf-acme-dns-persist
+            section 4.3.1). Requires the provider to implement ``list_records``.
 
     Example:
         >>> from acmeow.dns import get_dns_provider
@@ -71,7 +78,7 @@ class DnsProviderPersistHandler(DnsPersistHandler):
         base_domain = self._get_base_domain(domain)
 
         if self._replace_existing:
-            self._remove_existing(base_domain, record_name)
+            self._remove_existing(base_domain, record_name, _issuer_of(record_value))
 
         logger.info(
             "Publishing DNS-PERSIST TXT record via %s: %s = %s",
@@ -118,11 +125,13 @@ class DnsProviderPersistHandler(DnsPersistHandler):
         except Exception as e:
             logger.warning("Failed to remove record %s: %s", record_name, e)
 
-    def _remove_existing(self, base_domain: str, record_name: str) -> None:
-        """Delete any pre-existing TXT record at the validation name.
+    def _remove_existing(self, base_domain: str, record_name: str, issuer: str) -> None:
+        """Delete pre-existing TXT records for ``issuer`` at the validation name.
 
         A stale record from an earlier issuance would otherwise sit alongside
-        the new one. Providers that cannot list records are skipped, since
+        the new one. Records for other issuers are left in place: several CAs
+        can each be authorized by their own record at the same name
+        (draft-ietf-acme-dns-persist section 4.3.1). Providers that cannot list records are skipped, since
         creating the new record is still the useful outcome.
         """
         try:
@@ -141,6 +150,9 @@ class DnsProviderPersistHandler(DnsPersistHandler):
         wanted = record_name.rstrip(".")
         for record in existing:
             if record.name.rstrip(".") != wanted:
+                continue
+            if _issuer_of(record.value) != issuer:
+                logger.debug("Keeping record for another issuer: %s", record.value)
                 continue
             try:
                 self._provider.delete_record(base_domain, record)
