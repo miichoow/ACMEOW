@@ -9,6 +9,7 @@ import pytest
 
 from acmeow import AcmeClient
 from acmeow.enums import AccountStatus
+from acmeow.exceptions import AcmeNetworkError, AcmeServerError
 
 DIRECTORY = {
     "newNonce": "https://acme.test/new-nonce",
@@ -60,3 +61,62 @@ class TestAccountKeyKeptWithoutAccountJson:
         assert key_path.read_bytes() == original
         assert account.uri == "https://acme.test/acct/1"
         assert account.status is AccountStatus.VALID
+
+
+class TestKeyRolloverLostResponse:
+    """A rollover the server applied must not lock the account out."""
+
+    @staticmethod
+    def _client(tmp_path: Path) -> AcmeClient:
+        client = make_client(tmp_path)
+        created = _response({"status": "valid"}, 201, {"Location": "https://acme.test/acct/1"})
+        with (
+            patch.object(client._http._session, "head", return_value=_response()),
+            patch.object(client._http._session, "post", return_value=created),
+        ):
+            client.create_account()
+        return client
+
+    def test_applied_rollover_adopts_new_key(self, tmp_path: Path) -> None:
+        client = self._client(tmp_path)
+        old_pem = client.account.key_path.read_bytes()
+        calls: list[object] = []
+
+        def post(url: str, *args: object, **kwargs: object) -> MagicMock:
+            calls.append(url)
+            if url == DIRECTORY["keyChange"]:
+                raise AcmeNetworkError("response lost")
+            return _response({"status": "valid"})  # the new key is accepted
+
+        with (
+            patch.object(client._http, "post", side_effect=post),
+            patch.object(client._http, "post_as_get", return_value=_response()),
+        ):
+            client.key_rollover()
+
+        assert client.account.key_path.read_bytes() != old_pem
+        assert not client.account.key_path.with_name(client.account.key_path.name + ".new").exists()
+
+    def test_rejected_rollover_keeps_old_key(self, tmp_path: Path) -> None:
+        client = self._client(tmp_path)
+        old_pem = client.account.key_path.read_bytes()
+        with (
+            patch.object(client._http, "post", side_effect=AcmeServerError(400, "malformed", "x")),
+            patch.object(
+                client._http, "post_as_get", side_effect=AcmeServerError(401, "unauthorized", "x")
+            ),
+            pytest.raises(AcmeServerError),
+        ):
+            client.key_rollover()
+        assert client.account.key_path.read_bytes() == old_pem
+
+    def test_unknown_outcome_keeps_new_key_on_disk(self, tmp_path: Path) -> None:
+        client = self._client(tmp_path)
+        pending = client.account.key_path.with_name(client.account.key_path.name + ".new")
+        with (
+            patch.object(client._http, "post", side_effect=AcmeNetworkError("lost")),
+            patch.object(client._http, "post_as_get", side_effect=AcmeNetworkError("down")),
+            pytest.raises(AcmeNetworkError),
+        ):
+            client.key_rollover()
+        assert pending.exists()

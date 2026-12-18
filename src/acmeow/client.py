@@ -1871,18 +1871,60 @@ class AcmeClient:
             "signature": inner_signature_b64,
         }
 
+        # The server may switch keys and still lose the response, so the new key
+        # is written beside the old one before anything is sent: it is never
+        # held in memory only.
+        pending_path = self._account.key_path.with_name(self._account.key_path.name + ".new")
+        pending_path.parent.mkdir(parents=True, exist_ok=True)
+        pending_path.write_bytes(serialize_private_key(new_key))
+
         # Send outer JWS signed with old key
-        self._http.post(
-            key_change_url,
-            outer_payload,
-            self._account.key,
-            kid=self._account.uri,
-        )
+        try:
+            self._http.post(
+                key_change_url,
+                outer_payload,
+                self._account.key,
+                kid=self._account.uri,
+            )
+        except (AcmeNetworkError, AcmeServerError):
+            # A lost response is retried by the HTTP layer, and the retry is
+            # refused because the key already changed. Ask the server which key
+            # it holds now rather than guessing.
+            active = self._new_key_is_active(new_key)
+            if active is not True:
+                if active is False:
+                    pending_path.unlink(missing_ok=True)
+                else:
+                    logger.error(
+                        "Could not tell whether the rollover was applied; "
+                        "the new key is kept in %s",
+                        pending_path,
+                    )
+                raise
+            logger.warning("Key rollover was applied although the request failed")
 
         # Update account with new key
         self._account.update_key(new_key)
+        pending_path.unlink(missing_ok=True)
         logger.info("Account key rollover complete")
         self._emit(HookEvent.ACCOUNT_KEY_ROLLED, uri=self._account.uri)
+
+    def _new_key_is_active(self, new_key: Any) -> bool | None:
+        """Whether the server accepts ``new_key`` for the account.
+
+        Returns:
+            True if it does, False if the server refuses it, None if the
+            server could not be reached to tell.
+        """
+        if not self._account or not self._account.uri:
+            return False
+        try:
+            self._http.post_as_get(self._account.uri, new_key, self._account.uri)
+        except AcmeServerError:
+            return False
+        except AcmeNetworkError:
+            return None
+        return True
 
     def revoke_certificate(
         self,
