@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import ipaddress
 import logging
 import re
 from collections.abc import Callable
@@ -38,6 +39,18 @@ ACME_IDENTIFIER_OID = ObjectIdentifier("1.3.6.1.5.5.7.1.31")
 ACME_TLS_ALPN_PROTOCOL = b"acme-tls/1"
 
 
+def _san_entry(value: str) -> x509.GeneralName:
+    """Build the SAN entry for an identifier value.
+
+    RFC 8738 section 6: the certificate for an ``ip`` identifier must carry a
+    single ``iPAddress`` entry, not a ``dNSName``.
+    """
+    try:
+        return x509.IPAddress(ipaddress.ip_address(value))
+    except ValueError:
+        return x509.DNSName(value)
+
+
 def generate_tls_alpn_certificate(
     domain: str,
     key_authorization: str,
@@ -51,7 +64,8 @@ def generate_tls_alpn_certificate(
     by RFC 8737.
 
     Args:
-        domain: The domain name to validate.
+        domain: The domain name or IP address to validate. An IP address gets
+            an ``iPAddress`` SAN (RFC 8738 section 6), a name a ``dNSName``.
         key_authorization: The key authorization string (token.thumbprint).
         key: Private key to use. If None, generates an EC P-256 key.
         validity_days: Certificate validity period in days. Default 1.
@@ -98,9 +112,9 @@ def generate_tls_alpn_certificate(
     builder = builder.not_valid_before(not_before)
     builder = builder.not_valid_after(not_after)
 
-    # Add Subject Alternative Name with the domain
+    # Add Subject Alternative Name with the identifier (dNSName or iPAddress)
     builder = builder.add_extension(
-        x509.SubjectAlternativeName([x509.DNSName(domain)]),
+        x509.SubjectAlternativeName([_san_entry(domain)]),
         critical=False,
     )
 
@@ -145,18 +159,21 @@ def validate_tls_alpn_certificate(
     try:
         cert = x509.load_pem_x509_certificate(cert_pem)
 
-        # Check domain in SAN
+        # Check the identifier in the SAN
         try:
             san_ext = cert.extensions.get_extension_for_oid(
                 ExtensionOID.SUBJECT_ALTERNATIVE_NAME
             )
             san_value = cast(x509.SubjectAlternativeName, san_ext.value)
-            # Handle both old and new cryptography versions
-            dns_names: list[str] = []
-            for name in san_value.get_values_for_type(x509.DNSName):
-                dns_names.append(str(name))
-            if expected_domain not in dns_names:
-                logger.warning("Domain %s not in certificate SANs: %s", expected_domain, dns_names)
+            expected_entry = _san_entry(expected_domain)
+            if isinstance(expected_entry, x509.IPAddress):
+                found = [str(a) for a in san_value.get_values_for_type(x509.IPAddress)]
+                expected = str(expected_entry.value)
+            else:
+                found = [str(n) for n in san_value.get_values_for_type(x509.DNSName)]
+                expected = expected_domain
+            if expected not in found:
+                logger.warning("Identifier %s not in certificate SANs: %s", expected, found)
                 return False
         except x509.ExtensionNotFound:
             logger.warning("Certificate missing SAN extension")
@@ -271,9 +288,17 @@ _DOMAIN_RE = re.compile(
 
 
 def _validate_domain(domain: str) -> str:
-    if not _DOMAIN_RE.fullmatch(domain):
-        raise ValueError(f"Invalid domain for TLS-ALPN-01 challenge: {domain!r}")
+    try:
+        ipaddress.ip_address(domain)
+    except ValueError:
+        if not _DOMAIN_RE.fullmatch(domain):
+            raise ValueError(f"Invalid domain for TLS-ALPN-01 challenge: {domain!r}") from None
     return domain
+
+
+def _filename_part(domain: str) -> str:
+    """Make an identifier safe to embed in a file name (wildcards, IPv6 colons)."""
+    return domain.replace("*", "_wildcard").replace(":", "_")
 
 
 class FileTlsAlpnHandler(ChallengeHandler):
@@ -314,13 +339,13 @@ class FileTlsAlpnHandler(ChallengeHandler):
     def _get_cert_path(self, domain: str) -> Path:
         """Get the certificate file path for a domain."""
         _validate_domain(domain)
-        filename = self._cert_pattern.format(domain=domain.replace("*", "_wildcard"))
+        filename = self._cert_pattern.format(domain=_filename_part(domain))
         return self._cert_dir / filename
 
     def _get_key_path(self, domain: str) -> Path:
         """Get the key file path for a domain."""
         _validate_domain(domain)
-        filename = self._key_pattern.format(domain=domain.replace("*", "_wildcard"))
+        filename = self._key_pattern.format(domain=_filename_part(domain))
         return self._cert_dir / filename
 
     def setup(self, domain: str, token: str, key_authorization: str) -> None:

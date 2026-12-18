@@ -1,0 +1,72 @@
+"""Regression tests for conformance with the RFCs acmeow implements.
+
+Each section pins one behaviour required by an RFC, so that it cannot
+silently regress in a later release. The RFC section is named in the
+docstring of each test.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from cryptography import x509
+from cryptography.x509.oid import ExtensionOID
+
+from acmeow.handlers.tls_alpn import (
+    FileTlsAlpnHandler,
+    generate_tls_alpn_certificate,
+    validate_tls_alpn_certificate,
+)
+
+# --------------------------------------------------------------------------
+# RFC 8738 section 6: tls-alpn-01 certificate for an "ip" identifier
+# --------------------------------------------------------------------------
+
+
+def _san(cert_pem: bytes) -> x509.SubjectAlternativeName:
+    cert = x509.load_pem_x509_certificate(cert_pem)
+    ext = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME)
+    assert isinstance(ext.value, x509.SubjectAlternativeName)
+    return ext.value
+
+
+class TestTlsAlpnIpIdentifier:
+    @pytest.mark.parametrize("ip", ["192.0.2.1", "2001:db8::1"])
+    def test_ip_identifier_gets_single_ipaddress_san(self, ip: str) -> None:
+        """RFC 8738 s6: the SAN MUST be a single iPAddress, not a dNSName."""
+        cert_pem, _ = generate_tls_alpn_certificate(ip, "tok.thumb")
+        san = _san(cert_pem)
+        assert len(san) == 1
+        assert [str(a) for a in san.get_values_for_type(x509.IPAddress)] == [ip]
+        assert san.get_values_for_type(x509.DNSName) == []
+
+    def test_dns_identifier_still_gets_dnsname_san(self) -> None:
+        """RFC 8737 s3: a dNSName SAN for a domain identifier."""
+        cert_pem, _ = generate_tls_alpn_certificate("example.com", "tok.thumb")
+        san = _san(cert_pem)
+        assert san.get_values_for_type(x509.DNSName) == ["example.com"]
+        assert san.get_values_for_type(x509.IPAddress) == []
+
+    @pytest.mark.parametrize("ip", ["192.0.2.1", "2001:db8::1"])
+    def test_validator_round_trips_ip(self, ip: str) -> None:
+        cert_pem, _ = generate_tls_alpn_certificate(ip, "tok.thumb")
+        assert validate_tls_alpn_certificate(cert_pem, ip, "tok.thumb")
+        assert not validate_tls_alpn_certificate(cert_pem, "192.0.2.99", "tok.thumb")
+
+    def test_ipv6_validation_matches_non_canonical_expected_value(self) -> None:
+        cert_pem, _ = generate_tls_alpn_certificate("2001:db8::1", "tok.thumb")
+        assert validate_tls_alpn_certificate(cert_pem, "2001:DB8:0:0:0:0:0:1", "tok.thumb")
+
+    def test_file_handler_accepts_ipv6_with_portable_file_names(self, tmp_path: Path) -> None:
+        handler = FileTlsAlpnHandler(tmp_path)
+        handler.setup("2001:db8::1", "token", "tok.thumb")
+        files = sorted(p.name for p in tmp_path.iterdir())
+        assert files == ["2001_db8__1.alpn.crt", "2001_db8__1.alpn.key"]
+        handler.cleanup("2001:db8::1", "token")
+        assert list(tmp_path.iterdir()) == []
+
+    def test_file_handler_still_rejects_path_traversal(self, tmp_path: Path) -> None:
+        handler = FileTlsAlpnHandler(tmp_path)
+        with pytest.raises(ValueError, match="Invalid domain"):
+            handler.setup("../../etc/passwd", "token", "tok.thumb")
