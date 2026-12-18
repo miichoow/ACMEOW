@@ -58,6 +58,24 @@ def mailto_uri(email: str) -> str:
     return f"mailto:{quote(local, safe=_MAILTO_SAFE)}@{domain}"
 
 
+def server_storage_name(server_url: str) -> str:
+    """Directory name under ``accounts/`` that identifies one ACME directory.
+
+    The name carries the host, the port when there is one and the directory
+    path, so two directories on the same host (``/acme/OV`` and ``/acme/DV``)
+    or two servers on different ports never share an account. A trailing
+    ``/`` does not change the name.
+    """
+    parts = urlparse(server_url)
+    name = parts.hostname or "unknown"
+    if parts.port is not None:
+        name += f"_{parts.port}"
+    path = re.sub(r"[^A-Za-z0-9._-]+", "_", parts.path.strip("/")).strip("_")
+    if path:
+        name += f"_{path}"
+    return name
+
+
 NO_CONTACT_NAME = "_no-contact"
 """Directory name used to store an account that has no contact."""
 
@@ -93,7 +111,8 @@ class Account:
         # Storage name. "_no-contact" has no "@", so it cannot collide with an address.
         name = email if email is not None else NO_CONTACT_NAME
         self._storage_path = storage_path
-        self._server_host = urlparse(server_url).hostname or "unknown"
+        self._server_url = server_url
+        self._server_name = server_storage_name(server_url)
 
         self._key: ec.EllipticCurvePrivateKey | None = None
         self._jwk: dict[str, str] | None = None
@@ -294,7 +313,7 @@ class Account:
         ``email`` (changed with update_account) is used, so that changing the
         address never leads to a second registration with a new key.
         """
-        server_dir = self._storage_path / "accounts" / self._server_host
+        server_dir = self._server_dir()
         default = server_dir / name
         if email is None or (default / "account.json").exists() or not server_dir.is_dir():
             return default
@@ -306,6 +325,30 @@ class Account:
             if isinstance(data, dict) and data.get("email") == email:
                 return candidate
         return default
+
+    def _server_dir(self) -> Path:
+        """Directory holding the accounts of this ACME server.
+
+        Older versions named it after the host alone. That directory is still
+        used when it holds an account registered at this very server, so
+        existing accounts keep working; it is never used for another server.
+        """
+        accounts = self._storage_path / "accounts"
+        current = accounts / self._server_name
+        host = urlparse(self._server_url).hostname or "unknown"
+        legacy = accounts / host
+        if current.exists() or legacy == current or not legacy.is_dir():
+            return current
+        netloc = urlparse(self._server_url).netloc.lower()
+        for candidate in legacy.iterdir():
+            try:
+                data = json.loads((candidate / "account.json").read_text())
+                uri = data.get("uri") if isinstance(data, dict) else None
+            except (OSError, ValueError):
+                continue
+            if isinstance(uri, str) and urlparse(uri).netloc.lower() == netloc:
+                return legacy
+        return current
 
     def _reset(self) -> None:
         """Reset account state."""
