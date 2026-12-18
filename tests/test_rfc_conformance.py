@@ -978,3 +978,32 @@ class TestHttpsRequired:
         with patch.object(AcmeClient, "_fetch_directory"):
             client = AcmeClient("HTTPS://acme.test/dir/", None, tmp_path)
         assert client.server_url == "HTTPS://acme.test/dir"
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 sections 5 and 7.1.4: DNS identifiers are sent as A-labels
+# --------------------------------------------------------------------------
+
+
+class TestIdnIdentifier:
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("bücher.example", "xn--bcher-kva.example"),
+            ("*.bücher.example", "*.xn--bcher-kva.example"),
+            ("example.com", "example.com"),
+            ("xn--bcher-kva.example", "xn--bcher-kva.example"),
+        ],
+    )
+    def test_dns_value_is_ascii_a_label(self, name: str, expected: str) -> None:
+        from acmeow import Identifier
+
+        identifier = Identifier.dns(name)
+        assert identifier.value == expected
+        assert identifier.to_dict() == {"type": "dns", "value": expected}
+
+    def test_unencodable_name_is_rejected(self) -> None:
+        from acmeow import Identifier
+
+        with pytest.raises(AcmeConfigurationError):
+            Identifier.dns("a" * 70 + ".bücher.example")

@@ -25,12 +25,17 @@ class Identifier:
     form of RFC 5952 section 4 for IPv6 (lowercase, longest zero run
     compressed), so ``2001:DB8:0:0:0:0:0:1`` becomes ``2001:db8::1``.
 
+    A ``dns`` value with non-ASCII characters is converted to its A-label
+    (Punycode) form, as RFC 8555 sections 5 and 7.1.4 require, so
+    ``bücher.example`` becomes ``xn--bcher-kva.example``.
+
     Args:
         type: The type of identifier (DNS or IP).
         value: The identifier value (e.g., "example.com" or "192.168.1.1").
 
     Raises:
-        AcmeConfigurationError: If an ``ip`` identifier is not a valid IP address.
+        AcmeConfigurationError: If an ``ip`` identifier is not a valid IP address,
+            or a ``dns`` name cannot be converted to A-labels.
 
     Examples:
         >>> domain = Identifier(IdentifierType.DNS, "example.com")
@@ -47,6 +52,14 @@ class Identifier:
             except ValueError as e:
                 raise AcmeConfigurationError(f"Invalid IP address identifier: {self.value!r}") from e
             object.__setattr__(self, "value", canonical)
+        elif self.type is IdentifierType.DNS and not self.value.isascii():
+            # RFC 8555 sections 5 and 7.1.4: the name is sent as it would appear
+            # in a certificate (RFC 5280 section 7), i.e. with A-labels.
+            try:
+                a_label = self.value.encode("idna").decode("ascii")
+            except UnicodeError as e:
+                raise AcmeConfigurationError(f"Invalid DNS identifier: {self.value!r}") from e
+            object.__setattr__(self, "value", a_label)
 
     def to_dict(self) -> dict[str, str]:
         """Convert to dictionary for ACME requests.
