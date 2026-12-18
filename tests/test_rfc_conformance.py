@@ -799,3 +799,21 @@ class TestRevokeCertificateEncoding:
         client = self._client()
         client.revoke_certificate(der)
         assert base64url_decode(client._http.post.call_args.args[1]["certificate"]) == der
+
+
+# --------------------------------------------------------------------------
+# RFC 9773 section 4.2: a window whose end does not follow its start is invalid
+# --------------------------------------------------------------------------
+
+
+class TestAriWindowValidity:
+    @pytest.mark.parametrize("end", ["2027-01-01T00:00:00Z", "2026-12-31T00:00:00Z"])
+    def test_end_equal_or_before_start_is_rejected(self, end: str) -> None:
+        """RFC 9773 s4.2: end equal to or preceding start is invalid."""
+        from acmeow.ari import RenewalInfo
+        from acmeow.exceptions import AcmeNetworkError
+
+        with pytest.raises(AcmeNetworkError):
+            RenewalInfo.from_dict(
+                {"suggestedWindow": {"start": "2027-01-01T00:00:00Z", "end": end}}, "a.b"
+            )

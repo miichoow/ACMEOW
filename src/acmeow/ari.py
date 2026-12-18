@@ -118,9 +118,9 @@ class RenewalInfo:
     _renewal_time: datetime = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if self.window_end < self.window_start:
+        if self.window_end <= self.window_start:
             raise AcmeNetworkError(
-                "Invalid renewal info: suggestedWindow end is before start"
+                "Invalid renewal info: suggestedWindow end does not follow start"
             )
         # Pick the renewal time once so repeated checks give the same answer.
         span = (self.window_end - self.window_start).total_seconds()
