@@ -669,11 +669,23 @@ class AcmeHttpClient:
         return self.post(url, "", key, kid=kid)
 
     @staticmethod
-    def _is_bad_nonce(response: requests.Response) -> bool:
+    def _problem(response: requests.Response) -> dict[str, Any] | None:
+        """The RFC 7807 problem document of a response, or None.
+
+        A body that is not JSON, or JSON that is not an object (``[]``,
+        ``"text"``), is no problem document.
+        """
         try:
-            return "badNonce" in response.json().get("type", "")
+            data = response.json()
         except ValueError:
-            return False
+            return None
+        return data if isinstance(data, dict) else None
+
+    @classmethod
+    def _is_bad_nonce(cls, response: requests.Response) -> bool:
+        problem = cls._problem(response)
+        error_type = problem.get("type") if problem else None
+        return isinstance(error_type, str) and "badNonce" in error_type
 
     def _handle_error_response(self, response: requests.Response) -> None:
         """Parse and raise an exception for ACME error responses.
@@ -685,43 +697,43 @@ class AcmeHttpClient:
             AcmeServerError: With parsed error details.
             AcmeRateLimitError: If rate limited (429).
         """
-        try:
-            error_data = response.json()
-            error_type = error_data.get("type", "unknown")
-            detail = error_data.get("detail", "No details provided")
-
-            logger.error(
-                "ACME server error: status=%d type=%s detail=%s",
-                response.status_code,
-                error_type,
-                detail,
-            )
-
-            # Check for rate limit error
-            if response.status_code == 429 or "rateLimited" in error_type:
-                retry_after = self._get_retry_after(response)
-                _emit(
-                    HookEvent.RATE_LIMITED,
-                    url=getattr(response, "url", None),
-                    retry_after=retry_after,
-                )
-                raise AcmeRateLimitError(detail, retry_after)
-
-            raise AcmeServerError(response.status_code, error_type, detail)
-
-        except ValueError as e:
-            # Response is not JSON
+        problem = self._problem(response)
+        if problem is None:
+            # Not a problem document: report the raw body.
             if response.status_code == 429:
                 raise AcmeRateLimitError(
                     response.text or "Rate limited",
                     self._get_retry_after(response),
-                ) from e
-
+                )
             raise AcmeServerError(
                 response.status_code,
                 "unknown",
                 response.text or "Unknown error",
-            ) from e
+            )
+
+        raw_type = problem.get("type")
+        error_type = raw_type if isinstance(raw_type, str) else "unknown"
+        raw_detail = problem.get("detail")
+        detail = raw_detail if isinstance(raw_detail, str) else "No details provided"
+
+        logger.error(
+            "ACME server error: status=%d type=%s detail=%s",
+            response.status_code,
+            error_type,
+            detail,
+        )
+
+        # Check for rate limit error
+        if response.status_code == 429 or "rateLimited" in error_type:
+            retry_after = self._get_retry_after(response)
+            _emit(
+                HookEvent.RATE_LIMITED,
+                url=getattr(response, "url", None),
+                retry_after=retry_after,
+            )
+            raise AcmeRateLimitError(detail, retry_after)
+
+        raise AcmeServerError(response.status_code, error_type, detail)
 
     def close(self) -> None:
         """Close the HTTP session."""
