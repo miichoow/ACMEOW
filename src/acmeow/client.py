@@ -323,6 +323,8 @@ class AcmeClient:
 
         # Check if account already exists and is valid
         if self._account.is_valid:
+            # The stored contact wins: it may have been changed by update_account.
+            self._email = self._account.email
             logger.info("Using existing account: %s", self._account.uri)
             self._emit(HookEvent.ACCOUNT_LOADED, email=self._email, uri=self._account.uri)
             # Try to load any saved order

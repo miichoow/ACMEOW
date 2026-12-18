@@ -101,11 +101,10 @@ class Account:
         self._uri: str | None = None
         self._status: AccountStatus | None = None
 
-        # Set up paths
-        self._account_dir = (
-            self._storage_path / "accounts" / self._server_host / name
-        )
-        self._key_path = self._account_dir / "keys" / f"{name}.key"
+        # Set up paths. The directory keeps the name the account was created
+        # with, so after update_account it is found by its stored address.
+        self._account_dir = self._locate_account_dir(name, email)
+        self._key_path = self._account_dir / "keys" / f"{self._account_dir.name}.key"
         self._account_path = self._account_dir / "account.json"
 
         # Try to load existing account
@@ -272,6 +271,11 @@ class Account:
             # Load account data
             account_data = json.loads(self._account_path.read_text())
             self._uri = account_data.get("uri")
+            # The contact may have changed since creation (update_account):
+            # the stored address is the one the server holds.
+            stored_email = account_data.get("email")
+            if isinstance(stored_email, str) and self._is_valid_email(stored_email):
+                self._email = stored_email
             status = account_data.get("status")
             if status:
                 self._status = AccountStatus(status)
@@ -281,6 +285,27 @@ class Account:
         except Exception as e:
             logger.warning("Failed to load existing account: %s", e)
             self._reset()
+
+    def _locate_account_dir(self, name: str, email: str | None) -> Path:
+        """Directory of the account for ``email`` on this server.
+
+        The directory is named after the address the account was created
+        with. When none has that name, an account whose stored contact is
+        ``email`` (changed with update_account) is used, so that changing the
+        address never leads to a second registration with a new key.
+        """
+        server_dir = self._storage_path / "accounts" / self._server_host
+        default = server_dir / name
+        if email is None or (default / "account.json").exists() or not server_dir.is_dir():
+            return default
+        for candidate in sorted(server_dir.iterdir()):
+            try:
+                data = json.loads((candidate / "account.json").read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("email") == email:
+                return candidate
+        return default
 
     def _reset(self) -> None:
         """Reset account state."""
