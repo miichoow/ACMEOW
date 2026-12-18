@@ -1882,3 +1882,57 @@ class TestSignatureHashMatchesKey:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         csr = x509.load_der_x509_csr(create_csr([Identifier.dns("example.com")], key))
         assert csr.signature_hash_algorithm.name == "sha256"
+
+
+# --------------------------------------------------------------------------
+# RFC 5280 section 7.2: DNS names are compared case-insensitively
+# --------------------------------------------------------------------------
+
+
+class TestDnsNameCaseInsensitivity:
+    def test_alpn_validation_ignores_case_of_expected_name(self) -> None:
+        from acmeow.handlers.tls_alpn import (
+            generate_tls_alpn_certificate,
+            validate_tls_alpn_certificate,
+        )
+
+        cert_pem, _ = generate_tls_alpn_certificate("example.com", "tok.thumb")
+        assert validate_tls_alpn_certificate(cert_pem, "Example.COM", "tok.thumb")
+
+    def test_alpn_validation_ignores_case_of_certificate_name(self) -> None:
+        from acmeow.handlers.tls_alpn import (
+            generate_tls_alpn_certificate,
+            validate_tls_alpn_certificate,
+        )
+
+        cert_pem, _ = generate_tls_alpn_certificate("Example.COM", "tok.thumb")
+        assert validate_tls_alpn_certificate(cert_pem, "example.com", "tok.thumb")
+
+    def test_alpn_validation_still_rejects_other_names(self) -> None:
+        from acmeow.handlers.tls_alpn import (
+            generate_tls_alpn_certificate,
+            validate_tls_alpn_certificate,
+        )
+
+        cert_pem, _ = generate_tls_alpn_certificate("example.com", "tok.thumb")
+        assert not validate_tls_alpn_certificate(cert_pem, "other.example", "tok.thumb")
+
+    def test_csr_common_name_ignores_case(self) -> None:
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        from acmeow import Identifier
+        from acmeow._internal.crypto import create_csr
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        der = create_csr([Identifier.dns("example.com")], key, common_name="Example.COM")
+        assert x509.load_der_x509_csr(der).subject.rfc4514_string() == "CN=Example.COM"
+
+    def test_csr_common_name_still_must_be_an_identifier(self) -> None:
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        from acmeow import Identifier
+        from acmeow._internal.crypto import create_csr
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        with pytest.raises(AcmeConfigurationError):
+            create_csr([Identifier.dns("example.com")], key, common_name="other.example")

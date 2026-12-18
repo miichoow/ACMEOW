@@ -259,7 +259,8 @@ def create_csr(
             )
         # RFC 8555 section 7.4: the CSR MUST request exactly the order's
         # identifiers, so a CN that is not one of them is refused.
-        if common_name not in {i.value for i in identifiers}:
+        # DNS names compare case-insensitively (RFC 5280 section 7.2).
+        if common_name.lower() not in {i.value.lower() for i in identifiers}:
             raise AcmeConfigurationError(
                 f"common_name {common_name!r} is not one of the order identifiers "
                 "(RFC 8555 section 7.4)"

@@ -178,6 +178,9 @@ def validate_tls_alpn_certificate(
             else:
                 found = [str(n) for n in san_value.get_values_for_type(x509.DNSName)]
                 expected = expected_domain
+            # RFC 5280 section 7.2: DNS names compare case-insensitively.
+            found = [f.lower() for f in found]
+            expected = expected.lower()
             if expected not in found:
                 logger.warning("Identifier %s not in certificate SANs: %s", expected, found)
                 return False
