@@ -6,8 +6,9 @@ processing, and automatic renewal.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -35,7 +36,7 @@ class CertificateInfo:
     Attributes:
         subject: Certificate subject (typically CN).
         issuer: Certificate issuer.
-        domains: List of domain names from Subject Alternative Names.
+        domains: List of DNS names from Subject Alternative Names.
         serial_number: Certificate serial number (hex).
         not_before: Certificate validity start.
         not_after: Certificate validity end (expiration).
@@ -44,6 +45,7 @@ class CertificateInfo:
         key_type: Type of public key (RSA or EC).
         key_size: Key size in bits (for RSA) or curve name (for EC).
         fingerprint_sha256: SHA-256 fingerprint of the certificate.
+        ip_addresses: IP addresses from Subject Alternative Names (RFC 8738).
     """
 
     subject: str
@@ -57,6 +59,7 @@ class CertificateInfo:
     key_type: str
     key_size: str
     fingerprint_sha256: str
+    ip_addresses: list[str] = field(default_factory=list)
 
     @property
     def is_expiring_soon(self) -> bool:
@@ -106,7 +109,9 @@ def get_certificate_info(cert_pem: str | bytes) -> CertificateInfo:
         san_value = cast(x509.SubjectAlternativeName, san_ext.value)
         for name in san_value.get_values_for_type(x509.DNSName):
             domains.append(str(name))
+        ip_addresses = [str(a) for a in san_value.get_values_for_type(x509.IPAddress)]
     except x509.ExtensionNotFound:
+        ip_addresses = []
         # Use CN as fallback
         if subject != "Unknown":
             domains.append(subject)
@@ -150,7 +155,17 @@ def get_certificate_info(cert_pem: str | bytes) -> CertificateInfo:
         key_type=key_type,
         key_size=key_size,
         fingerprint_sha256=fingerprint_formatted,
+        ip_addresses=ip_addresses,
     )
+
+
+def _identifier(value: str) -> Identifier:
+    """``ip`` identifier for an IP address (RFC 8738 section 3), else ``dns``."""
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return Identifier.dns(value)
+    return Identifier.ip(value)
 
 
 def quick_issue(
@@ -200,10 +215,10 @@ def quick_issue(
         storage_path = Path(".acme")
 
     # Build identifier list
-    identifiers = [Identifier.dns(domain)]
+    identifiers = [_identifier(domain)]
     if additional_domains:
         for d in additional_domains:
-            identifiers.append(Identifier.dns(d))
+            identifiers.append(_identifier(d))
 
     logger.info("Starting certificate issuance for %s", domain)
 
@@ -322,7 +337,7 @@ def issue_batch(
 
             try:
                 # Create order
-                identifiers = [Identifier.dns(d) for d in domain_list]
+                identifiers = [_identifier(d) for d in domain_list]
                 client.create_order(identifiers)
 
                 # Complete challenges
@@ -488,17 +503,19 @@ def renew_if_needed(
 
     logger.info("Renewing certificate for %s", info.subject)
 
-    # Issue new certificate
+    # Issue new certificate for the same identifiers, IP addresses included
+    # (RFC 8738): they must be requested as "ip" identifiers, not dropped.
+    names = [*info.domains, *info.ip_addresses] or [info.subject]
 
     new_cert, new_key = quick_issue(
-        domain=info.domains[0] if info.domains else info.subject,
+        domain=names[0],
         email=email,
         handler=handler,
         challenge_type=challenge_type,
         key_type=key_type,
         storage_path=storage_path,
         server_url=server_url,
-        additional_domains=info.domains[1:] if len(info.domains) > 1 else None,
+        additional_domains=names[1:] or None,
         parallel=parallel,
         profile=profile,
         replaces=replaces,

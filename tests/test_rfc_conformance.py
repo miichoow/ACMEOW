@@ -1007,3 +1007,94 @@ class TestIdnIdentifier:
 
         with pytest.raises(AcmeConfigurationError):
             Identifier.dns("a" * 70 + ".bücher.example")
+
+
+# --------------------------------------------------------------------------
+# RFC 8738 section 3: IP addresses are requested with the "ip" identifier type
+# --------------------------------------------------------------------------
+
+
+def _cert_with_sans(sans: list[x509.GeneralName], cn: str) -> str:
+    from datetime import timedelta
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=80))
+        .not_valid_after(now + timedelta(days=5))
+        .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+class TestIpIdentifierRenewal:
+    def test_certificate_info_lists_ip_addresses(self) -> None:
+        import ipaddress
+
+        from acmeow.convenience import get_certificate_info
+
+        pem = _cert_with_sans(
+            [x509.DNSName("a.example"), x509.IPAddress(ipaddress.ip_address("2001:db8::1"))],
+            "a.example",
+        )
+        info = get_certificate_info(pem)
+        assert info.domains == ["a.example"]
+        assert info.ip_addresses == ["2001:db8::1"]
+
+    def test_renewal_keeps_ip_addresses(self, tmp_path: Path) -> None:
+        import ipaddress
+
+        from acmeow.convenience import renew_if_needed
+
+        cert_path = tmp_path / "c.pem"
+        cert_path.write_text(
+            _cert_with_sans(
+                [x509.DNSName("a.example"), x509.IPAddress(ipaddress.ip_address("192.0.2.10"))],
+                "a.example",
+            )
+        )
+        with patch("acmeow.convenience.quick_issue", return_value=("C", "K")) as issue:
+            renew_if_needed(cert_path, tmp_path / "k.pem", None, MagicMock(), use_ari=False)
+        kwargs = issue.call_args.kwargs
+        assert [kwargs["domain"], *kwargs["additional_domains"]] == ["a.example", "192.0.2.10"]
+
+    def test_renewal_of_ip_only_certificate(self, tmp_path: Path) -> None:
+        import ipaddress
+
+        from acmeow.convenience import renew_if_needed
+
+        cert_path = tmp_path / "c.pem"
+        cert_path.write_text(
+            _cert_with_sans([x509.IPAddress(ipaddress.ip_address("192.0.2.10"))], "192.0.2.10")
+        )
+        with patch("acmeow.convenience.quick_issue", return_value=("C", "K")) as issue:
+            renew_if_needed(cert_path, tmp_path / "k.pem", None, MagicMock(), use_ari=False)
+        assert issue.call_args.kwargs["domain"] == "192.0.2.10"
+        assert issue.call_args.kwargs["additional_domains"] is None
+
+    @pytest.mark.parametrize(
+        ("value", "kind"),
+        [("192.0.2.10", "ip"), ("2001:DB8::1", "ip"), ("example.com", "dns")],
+    )
+    def test_quick_issue_picks_the_identifier_type(
+        self, tmp_path: Path, value: str, kind: str
+    ) -> None:
+        from acmeow.convenience import quick_issue
+
+        with patch("acmeow.convenience.AcmeClient") as client_cls:
+            client = client_cls.return_value.__enter__.return_value
+            client.get_certificate.return_value = ("C", "K")
+            quick_issue(value, None, MagicMock(), storage_path=tmp_path)
+        identifiers = client.create_order.call_args.args[0]
+        assert [i.type.value for i in identifiers] == [kind]
