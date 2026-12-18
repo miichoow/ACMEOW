@@ -1694,3 +1694,81 @@ class TestTermsOfServiceAgreement:
     def test_terms_of_service_property(self, tmp_path: Path) -> None:
         assert self._client(tmp_path, self.TERMS).terms_of_service == self.TERMS
         assert self._client(tmp_path, None).terms_of_service is None
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 7.4.2: alternate chains differ above the end-entity cert
+# --------------------------------------------------------------------------
+
+
+def _chain_pem(root_cn: str) -> str:
+    """Leaf <- intermediate <- root chain; only the root differs between calls."""
+    from datetime import timedelta
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    def name(cn: str) -> x509.Name:
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+    def make(subject: str, issuer: str, key: ec.EllipticCurvePrivateKey) -> x509.Certificate:
+        now = datetime.now(timezone.utc)
+        return (
+            x509.CertificateBuilder()
+            .subject_name(name(subject))
+            .issuer_name(name(issuer))
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now)
+            .not_valid_after(now + timedelta(days=1))
+            .sign(key, hashes.SHA256())
+        )
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    certs = [
+        make("leaf.example", "Shared Intermediate", key),
+        make("Shared Intermediate", root_cn, key),
+        make(root_cn, root_cn, key),
+    ]
+    return "".join(c.public_bytes(serialization.Encoding.PEM).decode() for c in certs)
+
+
+class TestPreferredChainSelection:
+    DEFAULT = _chain_pem("Default Root")
+    ALTERNATE = _chain_pem("Alternate Root")
+
+    def _client(self, tmp_path: Path) -> AcmeClient:
+        with patch.object(AcmeClient, "_fetch_directory"):
+            client = AcmeClient("https://acme.test/dir", "admin@example.com", tmp_path)
+        client._order = MagicMock(certificate_url="https://acme.test/cert/1")
+        client._account = MagicMock(uri="https://acme.test/acct/1")
+        alt = MagicMock()
+        alt.text = self.ALTERNATE
+        client._http.post_as_get = MagicMock(return_value=alt)
+        return client
+
+    def _response(self) -> MagicMock:
+        response = MagicMock()
+        response.headers = {"Link": "<https://acme.test/cert/1/1>;rel=alternate"}
+        response.text = self.DEFAULT
+        return response
+
+    def test_alternate_chain_is_chosen_by_its_root(self, tmp_path: Path) -> None:
+        # The end-entity certificate has the same issuer in every chain: only
+        # the certificates above it tell the chains apart.
+        client = self._client(tmp_path)
+        assert client._select_preferred_chain(self._response(), "Alternate Root") == self.ALTERNATE
+
+    def test_default_chain_is_kept_when_it_matches(self, tmp_path: Path) -> None:
+        client = self._client(tmp_path)
+        assert client._select_preferred_chain(self._response(), "Default Root") is None
+        client._http.post_as_get.assert_not_called()
+
+    def test_unknown_preference_falls_back_to_default(self, tmp_path: Path) -> None:
+        client = self._client(tmp_path)
+        assert client._select_preferred_chain(self._response(), "No Such Root") is None
+
+    def test_match_is_case_insensitive_substring(self, tmp_path: Path) -> None:
+        client = self._client(tmp_path)
+        assert client._select_preferred_chain(self._response(), "alternate") == self.ALTERNATE

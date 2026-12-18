@@ -1505,8 +1505,9 @@ class AcmeClient:
 
         Args:
             preferred_chain: Preferred certificate chain issuer CN.
-                If the server provides multiple chains, select the one
-                whose issuer CN contains this string. Default None (use default chain).
+                If the server provides multiple chains, select the one in which
+                any certificate has an issuer CN containing this string, e.g.
+                the name of the root CA. Default None (use default chain).
 
         Returns:
             Tuple of (certificate_pem, private_key_pem).
@@ -1560,6 +1561,31 @@ class AcmeClient:
 
         return cert_pem, key_pem
 
+    @staticmethod
+    def _chain_issuer_match(chain_pem: str, preferred_chain: str) -> str | None:
+        """Find an issuer CN of the chain that contains ``preferred_chain``.
+
+        Alternate chains (RFC 8555 section 7.4.2) share the same end-entity
+        certificate and differ in the certificates above it, so every
+        certificate of the chain is examined, not only the first one.
+
+        Returns:
+            The matching issuer common name, or None if no certificate matches
+            or the chain cannot be parsed.
+        """
+        try:
+            certs = x509.load_pem_x509_certificates(chain_pem.encode())
+        except ValueError as e:
+            logger.debug("Failed to parse certificate chain: %s", e)
+            return None
+        wanted = preferred_chain.lower()
+        for cert in certs:
+            for attr in cert.issuer.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME):
+                value = str(attr.value)
+                if wanted in value.lower():
+                    return value
+        return None
+
     def _select_preferred_chain(
         self,
         response: Any,
@@ -1574,8 +1600,6 @@ class AcmeClient:
         Returns:
             PEM certificate if preferred chain found, None otherwise.
         """
-        from cryptography import x509
-
         # Parse Link headers for alternate chains (RFC 8288)
         alternate_urls = parse_alternate_links(
             response.headers.get("Link", ""),
@@ -1589,16 +1613,10 @@ class AcmeClient:
         logger.info("Found %d alternate certificate chain(s)", len(alternate_urls))
 
         # Check default chain first
-        try:
-            default_cert = x509.load_pem_x509_certificate(response.text.encode())
-            issuer_cn = default_cert.issuer.get_attributes_for_oid(
-                x509.oid.NameOID.COMMON_NAME
-            )
-            if issuer_cn and preferred_chain.lower() in str(issuer_cn[0].value).lower():
-                logger.info("Default chain matches preferred issuer: %s", issuer_cn[0].value)
-                return None  # Use default
-        except Exception as e:
-            logger.debug("Failed to parse default certificate: %s", e)
+        default_match = self._chain_issuer_match(response.text, preferred_chain)
+        if default_match is not None:
+            logger.info("Default chain matches preferred issuer: %s", default_match)
+            return None  # Use default
 
         # Check alternate chains
         if not self._account or not self._account.uri:
@@ -1611,14 +1629,10 @@ class AcmeClient:
                     self._account.key,
                     self._account.uri,
                 )
-                alt_cert = x509.load_pem_x509_certificate(alt_response.text.encode())
-                issuer_cn = alt_cert.issuer.get_attributes_for_oid(
-                    x509.oid.NameOID.COMMON_NAME
-                )
-
-                if issuer_cn and preferred_chain.lower() in str(issuer_cn[0].value).lower():
-                    logger.info("Selected alternate chain with issuer: %s", issuer_cn[0].value)
-                    return alt_response.text
+                match = self._chain_issuer_match(alt_response.text, preferred_chain)
+                if match is not None:
+                    logger.info("Selected alternate chain with issuer: %s", match)
+                    return str(alt_response.text)
 
             except Exception as e:
                 logger.debug("Failed to fetch/parse alternate chain %s: %s", alt_url, e)
