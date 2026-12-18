@@ -26,6 +26,7 @@ from requests.utils import parse_header_links
 
 from acmeow._internal.crypto import sign_es256
 from acmeow._internal.encoding import base64url_encode, base64url_encode_json
+from acmeow._internal.hooks import HookEvent, emit_hook
 from acmeow.exceptions import AcmeNetworkError, AcmeRateLimitError, AcmeServerError
 
 logger = logging.getLogger(__name__)
@@ -154,6 +155,11 @@ DEFAULT_MAX_RETRIES = 5
 DEFAULT_RETRY_DELAY = 1.0  # seconds
 DEFAULT_RETRY_MAX_DELAY = 60.0  # seconds
 DEFAULT_RETRY_MULTIPLIER = 2.0
+
+
+def _emit(event: HookEvent, **data: Any) -> None:
+    """Emit a hook event. Payloads hold only URLs and status codes."""
+    emit_hook(event, data)
 
 
 class RetryConfig:
@@ -347,6 +353,26 @@ class AcmeHttpClient:
 
         return False
 
+    def _emit_retry(
+        self,
+        method: str,
+        url: str,
+        status_code: int | None,
+        delay: float,
+        attempt: int,
+    ) -> None:
+        """Tell hooks a request is being retried (and rate limited, on 429)."""
+        _emit(
+            HookEvent.RETRY,
+            method=method,
+            url=url,
+            status_code=status_code,
+            delay=delay,
+            attempt=attempt + 1,
+        )
+        if status_code == 429:
+            _emit(HookEvent.RATE_LIMITED, url=url, retry_after=delay)
+
     def _get_retry_after(self, response: requests.Response) -> float | None:
         """Extract Retry-After header value.
 
@@ -393,8 +419,15 @@ class AcmeHttpClient:
 
         for attempt in range(self._retry_config.max_retries + 1):
             try:
+                _emit(HookEvent.REQUEST_STARTED, method="GET", url=url)
                 response = self._session.get(url, timeout=self._timeout, verify=self._verify)
                 self._update_nonce(response)
+                _emit(
+                    HookEvent.REQUEST_COMPLETED,
+                    method="GET",
+                    url=url,
+                    status_code=response.status_code,
+                )
 
                 if not self._should_retry(response, None):
                     return response
@@ -406,6 +439,7 @@ class AcmeHttpClient:
                     break
 
                 delay = self._retry_delay(response, attempt)
+                self._emit_retry("GET", url, response.status_code, delay, attempt)
 
                 logger.warning(
                     "GET %s returned %d, retrying in %.1fs (attempt %d/%d)",
@@ -425,6 +459,7 @@ class AcmeHttpClient:
 
                 if attempt < self._retry_config.max_retries:
                     delay = self._retry_config.get_delay(attempt)
+                    self._emit_retry("GET", url, None, delay, attempt)
                     logger.warning(
                         "GET %s failed: %s, retrying in %.1fs (attempt %d/%d)",
                         url,
@@ -514,6 +549,7 @@ class AcmeHttpClient:
                     "signature": signature_b64,
                 }
 
+                _emit(HookEvent.REQUEST_STARTED, method="POST", url=url)
                 response = self._session.post(
                     url,
                     json=jws,
@@ -523,6 +559,12 @@ class AcmeHttpClient:
                 )
                 self._update_nonce(response)
                 last_response = response
+                _emit(
+                    HookEvent.REQUEST_COMPLETED,
+                    method="POST",
+                    url=url,
+                    status_code=response.status_code,
+                )
 
                 # Check if we should retry
                 if self._should_retry(response, None):
@@ -530,6 +572,7 @@ class AcmeHttpClient:
                         break
 
                     delay = self._retry_delay(response, attempt)
+                    self._emit_retry("POST", url, response.status_code, delay, attempt)
 
                     logger.warning(
                         "POST %s returned %d, retrying in %.1fs (attempt %d/%d)",
@@ -551,6 +594,7 @@ class AcmeHttpClient:
                         and attempt < self._retry_config.max_retries
                         and self._is_bad_nonce(response)
                     ):
+                        self._emit_retry("POST", url, 400, 0.0, attempt)
                         logger.warning(
                             "POST %s: badNonce on attempt %d/%d, retrying with fresh nonce",
                             url,
@@ -574,6 +618,7 @@ class AcmeHttpClient:
 
                 if attempt < self._retry_config.max_retries:
                     delay = self._retry_config.get_delay(attempt)
+                    self._emit_retry("POST", url, None, delay, attempt)
                     logger.warning(
                         "POST %s failed: %s, retrying in %.1fs (attempt %d/%d)",
                         url,
@@ -649,6 +694,11 @@ class AcmeHttpClient:
             # Check for rate limit error
             if response.status_code == 429 or "rateLimited" in error_type:
                 retry_after = self._get_retry_after(response)
+                _emit(
+                    HookEvent.RATE_LIMITED,
+                    url=getattr(response, "url", None),
+                    retry_after=retry_after,
+                )
                 raise AcmeRateLimitError(detail, retry_after)
 
             raise AcmeServerError(response.status_code, error_type, detail)

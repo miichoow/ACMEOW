@@ -30,6 +30,7 @@ from acmeow._internal.crypto import (
 )
 from acmeow._internal.dns import DnsConfig, DnsVerifier
 from acmeow._internal.encoding import base64url_encode, base64url_encode_json
+from acmeow._internal.hooks import HookEvent, emit_hook
 from acmeow._internal.http import (
     AcmeHttpClient,
     RetryConfig,
@@ -215,6 +216,10 @@ class AcmeClient:
         # Fetch directory on initialization
         self._fetch_directory()
 
+    def _emit(self, event: HookEvent, **data: Any) -> None:
+        """Emit a hook event. Payloads never carry keys, tokens or key authorizations."""
+        emit_hook(event, data, client=self)
+
     @property
     def server_url(self) -> str:
         """ACME server directory URL."""
@@ -319,6 +324,7 @@ class AcmeClient:
         # Check if account already exists and is valid
         if self._account.is_valid:
             logger.info("Using existing account: %s", self._account.uri)
+            self._emit(HookEvent.ACCOUNT_LOADED, email=self._email, uri=self._account.uri)
             # Try to load any saved order
             self._load_order()
             return self._account
@@ -376,6 +382,7 @@ class AcmeClient:
         # Save account
         self._account.save(account_uri, status)
         logger.info("Account created: %s (status: %s)", account_uri, status)
+        self._emit(HookEvent.ACCOUNT_CREATED, email=self._email, uri=account_uri)
 
         return self._account
 
@@ -593,6 +600,12 @@ class AcmeClient:
             self._save_order()
 
         logger.info("Order created: %s (status: %s)", order_url, self._order.status)
+        self._emit(
+            HookEvent.ORDER_CREATED,
+            url=order_url,
+            domains=self._order.domains,
+            status=self._order.status.value,
+        )
         return self._order
 
     @staticmethod
@@ -695,6 +708,12 @@ class AcmeClient:
             self._fetch_authorizations()
 
             logger.info("Loaded order from disk: %s (status: %s)", self._order.url, self._order.status)
+            self._emit(
+                HookEvent.ORDER_LOADED,
+                url=self._order.url,
+                domains=self._order.domains,
+                status=self._order.status.value,
+            )
 
         except AcmeServerError as e:
             logger.warning("Discarding stale order (server rejected it): %s", e)
@@ -846,6 +865,9 @@ class AcmeClient:
 
                 logger.info("Responding to challenge for %s", auth.domain)
                 self._respond_to_challenge(challenge.url)
+                self._emit(
+                    HookEvent.CHALLENGE_READY, domain=auth.domain, type=challenge_type.value
+                )
 
             # Poll for validation
             self._poll_authorizations()
@@ -992,6 +1014,11 @@ class AcmeClient:
                 )
 
                 logger.info("Setting up dns-persist-01 challenge for %s", plan.domain)
+                self._emit(
+                    HookEvent.CHALLENGE_SETUP,
+                    domain=plan.domain,
+                    type=ChallengeType.DNS_PERSIST.value,
+                )
                 handler.setup(plan.domain, record_name, record_value)
                 published.append((plan.domain, record_name, record_value))
 
@@ -1013,6 +1040,11 @@ class AcmeClient:
 
                 logger.info("Responding to challenge for %s", auth.domain)
                 self._respond_to_challenge(challenge.url)
+                self._emit(
+                    HookEvent.CHALLENGE_READY,
+                    domain=auth.domain,
+                    type=ChallengeType.DNS_PERSIST.value,
+                )
 
             self._poll_authorizations()
             self._save_order()
@@ -1023,6 +1055,7 @@ class AcmeClient:
                     handler.cleanup(domain, record_name)
                 except Exception as e:
                     logger.warning("Challenge cleanup failed for %s: %s", domain, e)
+                self._emit(HookEvent.CHALLENGE_CLEANUP, domain=domain)
 
     def _verify_persist_propagation(
         self,
@@ -1045,6 +1078,7 @@ class AcmeClient:
 
         for domain, record_name, record_value in published:
             logger.info("Verifying DNS propagation for %s", record_name)
+            self._emit(HookEvent.DNS_PROPAGATION_CHECK, domain=domain, record_name=record_name)
 
             if not verifier.verify_txt_record(
                 record_name, record_value, max_wait=timeout
@@ -1053,6 +1087,7 @@ class AcmeClient:
                     domain,
                     f"TXT record {record_name} did not propagate within {timeout}s",
                 )
+            self._emit(HookEvent.DNS_PROPAGATION_VERIFIED, domain=domain, record_name=record_name)
 
     def _setup_challenges_sequential(
         self,
@@ -1076,6 +1111,7 @@ class AcmeClient:
                 challenge_type.value,
                 domain,
             )
+            self._emit(HookEvent.CHALLENGE_SETUP, domain=domain, type=challenge_type.value)
             handler.setup(domain, token, key_auth)
             setup_challenges.append((domain, token, key_auth))
 
@@ -1112,6 +1148,7 @@ class AcmeClient:
                 challenge_type.value,
                 domain,
             )
+            self._emit(HookEvent.CHALLENGE_SETUP, domain=domain, type=challenge_type.value)
             handler.setup(domain, token, key_auth)
             return challenge_info
 
@@ -1153,6 +1190,7 @@ class AcmeClient:
                 handler.cleanup(domain, token)
             except Exception as e:
                 logger.warning("Challenge cleanup failed for %s: %s", domain, e)
+            self._emit(HookEvent.CHALLENGE_CLEANUP, domain=domain)
 
     def _cleanup_challenges_parallel(
         self,
@@ -1171,7 +1209,10 @@ class AcmeClient:
 
         def cleanup_one(challenge_info: tuple[str, str, str]) -> None:
             domain, token, _ = challenge_info
-            handler.cleanup(domain, token)
+            try:
+                handler.cleanup(domain, token)
+            finally:
+                self._emit(HookEvent.CHALLENGE_CLEANUP, domain=domain)
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {
@@ -1211,12 +1252,14 @@ class AcmeClient:
             record_name = f"_acme-challenge.{domain}"
 
             logger.info("Verifying DNS propagation for %s", record_name)
+            self._emit(HookEvent.DNS_PROPAGATION_CHECK, domain=domain, record_name=record_name)
 
             if not verifier.verify_txt_record(record_name, expected_value, max_wait=timeout):
                 raise AcmeDnsError(
                     domain,
                     f"TXT record {record_name} did not propagate within {timeout}s",
                 )
+            self._emit(HookEvent.DNS_PROPAGATION_VERIFIED, domain=domain, record_name=record_name)
 
     def _respond_to_challenge(self, challenge_url: str) -> None:
         """Notify the server that a challenge is ready.
@@ -1288,10 +1331,14 @@ class AcmeClient:
                     all_valid = False
 
             if any_failed:
+                self._emit(HookEvent.CHALLENGE_FAILED, domain=failed_domain, reason=failed_error)
+                self._emit(HookEvent.ERROR, error=failed_error, domain=failed_domain)
                 raise AcmeAuthorizationError(failed_domain, failed_error)
 
             if all_valid:
                 logger.info("All authorizations valid")
+                for auth in self._order.authorizations:
+                    self._emit(HookEvent.CHALLENGE_COMPLETED, domain=auth.domain)
                 return
 
             logger.debug(
@@ -1348,6 +1395,7 @@ class AcmeClient:
         for attempt in range(_ready_attempts):
             retry_after = self._refresh_order()
             if self._order.is_ready:
+                self._emit(HookEvent.ORDER_READY, url=self._order.url)
                 break
             if self._order.is_finalized:
                 # Already finalized, e.g. an order resumed after an interruption:
@@ -1357,6 +1405,7 @@ class AcmeClient:
                 self._save_order()
                 return
             if self._order.is_invalid:
+                self._emit(HookEvent.ORDER_FAILED, url=self._order.url, error=self._order.error)
                 raise AcmeOrderError(
                     f"Order failed before finalization (status: {self._order.status})"
                 )
@@ -1414,6 +1463,7 @@ class AcmeClient:
 
         # Update saved order
         self._save_order()
+        self._emit(HookEvent.ORDER_FINALIZED, url=self._order.url, domains=self._order.domains)
 
     @staticmethod
     def _parse_external_csr(csr: bytes | str) -> bytes:
@@ -1498,6 +1548,8 @@ class AcmeClient:
                 error_detail = ""
                 if self._order.error:
                     error_detail = self._order.error.get("detail", "")
+                self._emit(HookEvent.ORDER_FAILED, url=self._order.url, error=error_detail)
+                self._emit(HookEvent.ERROR, error=error_detail, url=self._order.url)
                 raise AcmeOrderError(f"Order failed: {error_detail}")
 
             logger.debug(
@@ -1551,6 +1603,11 @@ class AcmeClient:
         )
 
         cert_pem = response.text
+        self._emit(
+            HookEvent.CERTIFICATE_DOWNLOADED,
+            url=self._order.certificate_url,
+            domains=self._order.domains,
+        )
 
         # Check for alternate chains if preferred chain is specified
         if preferred_chain:
@@ -1574,9 +1631,12 @@ class AcmeClient:
             key_path.write_text(key_pem)
             logger.info("Certificate key saved to %s", key_path)
 
+        self._emit(HookEvent.CERTIFICATE_SAVED, path=str(cert_path), domains=self._order.domains)
+
         # Clear saved order (completed)
         self._clear_order()
 
+        self._emit(HookEvent.CERTIFICATE_ISSUED, domains=self._order.domains)
         return cert_pem, key_pem
 
     @staticmethod
@@ -1690,6 +1750,7 @@ class AcmeClient:
         self._account.save(self._account.uri, new_status)
 
         logger.info("Account deactivated: %s", self._account.uri)
+        self._emit(HookEvent.ACCOUNT_DEACTIVATED, uri=self._account.uri)
 
     def update_account(self, email: str | None = None) -> Account:
         """Update the account contact information.
@@ -1739,6 +1800,7 @@ class AcmeClient:
         self._email = email
 
         logger.info("Account contact updated: %s", email)
+        self._emit(HookEvent.ACCOUNT_UPDATED, email=email, uri=self._account.uri)
         return self._account
 
     def key_rollover(self) -> None:
@@ -1808,6 +1870,7 @@ class AcmeClient:
         # Update account with new key
         self._account.update_key(new_key)
         logger.info("Account key rollover complete")
+        self._emit(HookEvent.ACCOUNT_KEY_ROLLED, uri=self._account.uri)
 
     def revoke_certificate(
         self,
@@ -1868,6 +1931,7 @@ class AcmeClient:
         )
 
         logger.info("Certificate revoked successfully")
+        self._emit(HookEvent.CERTIFICATE_REVOKED, reason=reason.name if reason else None)
 
     def close(self) -> None:
         """Close the client and release resources."""
