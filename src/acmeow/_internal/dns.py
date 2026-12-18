@@ -163,7 +163,9 @@ class DnsVerifier:
 
                     for rdata in answers:
                         # TXT records may be split into multiple strings
-                        txt_value = b"".join(rdata.strings).decode("utf-8")
+                        # Another TXT record at the name may hold arbitrary bytes:
+                        # it can never match, but must not abort the check.
+                        txt_value = b"".join(rdata.strings).decode("utf-8", errors="replace")
                         if txt_value == expected_value:
                             logger.debug(
                                 "DNS server %s returned expected value for %s",

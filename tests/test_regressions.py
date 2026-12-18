@@ -164,3 +164,27 @@ class TestSavedOrderKeptOnServerFailure:
         with patch.object(client._http, "post_as_get", side_effect=error):
             client.load_order()
         assert not path.exists()
+
+
+class TestDnsVerifierNonUtf8Txt:
+    """A foreign TXT record with binary data must not break verification."""
+
+    @staticmethod
+    def _rdata(*strings: bytes) -> MagicMock:
+        return MagicMock(strings=strings)
+
+    @pytest.mark.parametrize("expected_present", [True, False])
+    def test_binary_txt_record_is_ignored(self, expected_present: bool) -> None:
+        import dns.resolver
+
+        from acmeow._internal.dns import DnsConfig, DnsVerifier
+
+        answers = [self._rdata(b"\xff\xfe binary")]
+        if expected_present:
+            answers.append(self._rdata(b"expected-value"))
+        verifier = DnsVerifier(DnsConfig(nameservers=["192.0.2.53"], retries=1))
+        with patch.object(dns.resolver.Resolver, "resolve", return_value=answers):
+            result = verifier._check_record_dnspython(
+                "_acme-challenge.example.com", "expected-value"
+            )
+        assert result is expected_present
