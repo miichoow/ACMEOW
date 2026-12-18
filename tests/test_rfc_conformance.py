@@ -1314,6 +1314,16 @@ class _FakeRoute53:
     def get_hosted_zone(self, **kw: object) -> dict[str, object]:
         return {"HostedZone": {"Name": "example.com."}}
 
+    def get_paginator(self, operation: str) -> MagicMock:
+        assert operation == "list_resource_record_sets"
+        rrsets = [
+            {"Name": name, "Type": "TXT", "TTL": ttl, "ResourceRecords": [{"Value": v} for v in vals]}
+            for name, (ttl, vals) in self.rrsets.items()
+        ]
+        paginator = MagicMock()
+        paginator.paginate.return_value = [{"ResourceRecordSets": rrsets}]
+        return paginator
+
     def list_resource_record_sets(self, **kw: object) -> dict[str, object]:
         name = str(kw["StartRecordName"])
         if name not in self.rrsets:
@@ -1585,3 +1595,53 @@ class TestTlsAlpnValidatorStrictness:
         """RFC 8737 s3: Authorization ::= OCTET STRING (SIZE (32)), DER-encoded."""
         pem = _alpn_cert(["example.com"], b"\x04\x20" + self._digest() + b"\xff\xff")
         assert not validate_tls_alpn_certificate(pem, "example.com", self.KEY_AUTH)
+
+
+# --------------------------------------------------------------------------
+# RFC 1035 section 3.3 and draft-ietf-acme-dns-persist-04 section 12.1:
+# a TXT value over 255 octets is published as several character-strings
+# --------------------------------------------------------------------------
+
+
+class TestRoute53LongTxtValues:
+    def _strings(self, presentation: str) -> list[str]:
+        import re
+
+        return re.findall(r'"((?:[^"\\]|\\.)*)"', presentation)
+
+    def test_long_value_is_split_into_character_strings(self, fake_route53: _FakeRoute53) -> None:
+        from acmeow.dns.route53 import Route53DnsProvider
+
+        issuer = ".".join(["a" * 63] * 3) + ".example"
+        value = build_record_value(
+            issuer, "sha-256/" + "A" * 43, policy="wildcard", persist_until=1924992000
+        )
+        assert len(value) > 255
+        provider = Route53DnsProvider(hosted_zone_id="Z1", wait_for_change=False)
+        provider.create_record("example.com", "_validation-persist.example.com", value)
+
+        _, values = fake_route53.rrsets["_validation-persist.example.com."]
+        strings = self._strings(values[0])
+        assert len(strings) == 2
+        assert all(len(part.encode()) <= 255 for part in strings)
+        assert "".join(strings) == value
+
+        records = provider.list_records("example.com", record_type="TXT")
+        assert [r.value for r in records] == [value]
+
+    def test_quotes_and_backslashes_round_trip(self, fake_route53: _FakeRoute53) -> None:
+        from acmeow.dns.route53 import Route53DnsProvider
+
+        value = 'ca.example; accountdigest=sha-256/abc; note="a\\b"'
+        provider = Route53DnsProvider(hosted_zone_id="Z1", wait_for_change=False)
+        record = provider.create_record("example.com", "_validation-persist.example.com", value)
+        assert [r.value for r in provider.list_records("example.com", "TXT")] == [value]
+        provider.delete_record("example.com", record)
+        assert fake_route53.rrsets == {}
+
+    def test_route53_octal_escapes_are_decoded(self, fake_route53: _FakeRoute53) -> None:
+        from acmeow.dns.route53 import Route53DnsProvider
+
+        fake_route53.rrsets["_x.example.com."] = (300, ['"a\\073b" "c"'])
+        provider = Route53DnsProvider(hosted_zone_id="Z1", wait_for_change=False)
+        assert [r.value for r in provider.list_records("example.com", "TXT")] == ["a;bc"]

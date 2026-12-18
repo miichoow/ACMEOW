@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_MAX_CHARACTER_STRING = 255  # RFC 1035 section 3.3: octets per character-string
+
 
 class Route53DnsProvider(DnsProvider):
     """DNS provider for AWS Route53.
@@ -138,8 +140,52 @@ class Route53DnsProvider(DnsProvider):
 
     @staticmethod
     def _format_txt(value: str) -> str:
-        """Render a TXT value in Route53 presentation format."""
-        return f'"{value}"'
+        """Render a TXT value in Route53 presentation format.
+
+        RFC 1035 section 3.3: a TXT record is a sequence of character-strings
+        of at most 255 octets each, so a longer value is split into several
+        quoted strings, which resolvers concatenate (draft-ietf-acme-dns-persist
+        section 12.1). Quotes and backslashes are escaped.
+        """
+        chunks: list[str] = []
+        current = ""
+        size = 0
+        for char in value:
+            octets = len(char.encode("utf-8"))
+            if size + octets > _MAX_CHARACTER_STRING:
+                chunks.append(current)
+                current, size = "", 0
+            current += char
+            size += octets
+        chunks.append(current)
+        return " ".join(
+            '"' + chunk.replace("\\", "\\\\").replace('"', '\\"') + '"' for chunk in chunks
+        )
+
+    @staticmethod
+    def _parse_txt(raw: str) -> str:
+        """Join the character-strings of a TXT value in presentation format."""
+        if not raw.startswith('"'):
+            return raw
+        out: list[str] = []
+        i = 0
+        in_string = False
+        while i < len(raw):
+            char = raw[i]
+            if char == '"':
+                in_string = not in_string
+            elif in_string and char == "\\" and i + 1 < len(raw):
+                digits = raw[i + 1 : i + 4]
+                if len(digits) == 3 and digits.isdigit():
+                    out.append(chr(int(digits, 8)))  # Route53 escapes as \ooo
+                    i += 3
+                else:
+                    out.append(raw[i + 1])
+                    i += 1
+            elif in_string:
+                out.append(char)
+            i += 1
+        return "".join(out)
 
     def _get_txt_rrset(self, zone_id: str, record_name: str) -> tuple[list[str], int | None]:
         """Return the values and TTL of the TXT record set at ``record_name``.
@@ -310,9 +356,9 @@ class Route53DnsProvider(DnsProvider):
 
                 for rr in rrs.get("ResourceRecords", []):
                     value = rr.get("Value", "")
-                    # Strip quotes from TXT records
-                    if rtype == "TXT" and value.startswith('"') and value.endswith('"'):
-                        value = value[1:-1]
+                    # Join the quoted character-strings of TXT records
+                    if rtype == "TXT":
+                        value = self._parse_txt(value)
 
                     records.append(DnsRecord(
                         name=name,
