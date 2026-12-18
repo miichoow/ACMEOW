@@ -1530,3 +1530,58 @@ class TestPersistIpIdentifier:
                 f"authority.example; accountdigest=sha-256/{digest}",
             )
         ]
+
+
+# --------------------------------------------------------------------------
+# RFC 8737 section 3: what a tls-alpn-01 validation certificate must contain
+# --------------------------------------------------------------------------
+
+
+def _alpn_cert(sans: list[str], ext_value: bytes) -> bytes:
+    import datetime as dt
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    from acmeow.handlers.tls_alpn import ACME_IDENTIFIER_OID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example.com")])
+    now = dt.datetime.now(dt.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now)
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(n) for n in sans]), False)
+        .add_extension(x509.UnrecognizedExtension(ACME_IDENTIFIER_OID, ext_value), True)
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM)
+
+
+class TestTlsAlpnValidatorStrictness:
+    KEY_AUTH = "tok.thumb"
+
+    def _digest(self) -> bytes:
+        import hashlib
+
+        return hashlib.sha256(self.KEY_AUTH.encode()).digest()
+
+    def test_conforming_certificate_is_accepted(self) -> None:
+        pem = _alpn_cert(["example.com"], b"\x04\x20" + self._digest())
+        assert validate_tls_alpn_certificate(pem, "example.com", self.KEY_AUTH)
+
+    def test_extra_san_entry_is_rejected(self) -> None:
+        """RFC 8737 s3: the SAN holds the identifier "and no other entries"."""
+        pem = _alpn_cert(["example.com", "other.example"], b"\x04\x20" + self._digest())
+        assert not validate_tls_alpn_certificate(pem, "example.com", self.KEY_AUTH)
+
+    def test_trailing_bytes_after_the_digest_are_rejected(self) -> None:
+        """RFC 8737 s3: Authorization ::= OCTET STRING (SIZE (32)), DER-encoded."""
+        pem = _alpn_cert(["example.com"], b"\x04\x20" + self._digest() + b"\xff\xff")
+        assert not validate_tls_alpn_certificate(pem, "example.com", self.KEY_AUTH)

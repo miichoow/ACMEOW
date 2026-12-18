@@ -146,8 +146,9 @@ def validate_tls_alpn_certificate(
 ) -> bool:
     """Validate a TLS-ALPN-01 certificate.
 
-    Checks that the certificate has the correct acmeIdentifier extension
-    with the expected authorization hash.
+    Checks what RFC 8737 section 3 requires: a subjectAltName with the
+    identifier and no other entries, and a critical acmeIdentifier extension
+    whose value is the DER OCTET STRING of the 32-byte authorization hash.
 
     Args:
         cert_pem: PEM-encoded certificate bytes.
@@ -166,6 +167,10 @@ def validate_tls_alpn_certificate(
                 ExtensionOID.SUBJECT_ALTERNATIVE_NAME
             )
             san_value = cast(x509.SubjectAlternativeName, san_ext.value)
+            # RFC 8737 section 3: the SAN holds the identifier "and no other entries".
+            if len(san_value) != 1:
+                logger.warning("Certificate SAN must hold exactly one entry, has %d", len(san_value))
+                return False
             expected_entry = _san_entry(expected_domain)
             if isinstance(expected_entry, x509.IPAddress):
                 found = [str(a) for a in san_value.get_values_for_type(x509.IPAddress)]
@@ -189,11 +194,12 @@ def validate_tls_alpn_certificate(
                 logger.warning("acmeIdentifier extension is not critical")
                 return False
 
-            # Extract the hash from the extension value
-            # Value is ASN.1 OCTET STRING: 04 20 <32 bytes>
+            # Extract the hash from the extension value. RFC 8737 section 3:
+            # Authorization ::= OCTET STRING (SIZE (32)), DER-encoded, so the
+            # value is exactly 04 20 <32 bytes>, with nothing after it.
             unrecognized_ext = cast(x509.UnrecognizedExtension, acme_ext.value)
             ext_value = unrecognized_ext.value
-            if len(ext_value) < 34 or ext_value[0] != 0x04 or ext_value[1] != 0x20:
+            if len(ext_value) != 34 or ext_value[0] != 0x04 or ext_value[1] != 0x20:
                 logger.warning("Invalid acmeIdentifier extension format")
                 return False
 
