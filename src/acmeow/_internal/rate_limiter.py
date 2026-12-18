@@ -153,11 +153,13 @@ class SmartRateLimiter:
                     self._state.total_requests += 1
                 return True
 
+            # Without auto_wait the caller never blocks: refuse right away
+            if not self._config.auto_wait:
+                return False
+
             # Check if we would exceed timeout
             elapsed = time.monotonic() - start_time
             if elapsed + wait_time > max_wait:
-                if not self._config.auto_wait:
-                    return False
                 # Reduce wait to fit within timeout
                 wait_time = max(0, max_wait - elapsed)
                 if wait_time <= 0:

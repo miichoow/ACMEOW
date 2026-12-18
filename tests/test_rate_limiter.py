@@ -6,7 +6,6 @@ import threading
 import time
 from unittest.mock import MagicMock
 
-
 from acmeow._internal.rate_limiter import (
     CompositeRateLimiter,
     RateLimitConfig,
@@ -291,3 +290,27 @@ class TestCompositeRateLimiter:
         # api2 should not be affected
         limiter2 = composite.get_limiter("api2")
         assert not limiter2.is_rate_limited()
+
+
+class TestAutoWaitDisabled:
+    """With auto_wait=False acquire() must never block."""
+
+    def test_returns_false_immediately_during_backoff(self) -> None:
+        limiter = SmartRateLimiter(RateLimitConfig(auto_wait=False))
+        limiter.record_rate_limit(retry_after=5)
+
+        start = time.monotonic()
+        assert limiter.acquire() is False
+        assert time.monotonic() - start < 1.0
+
+    def test_still_allows_requests_when_not_limited(self) -> None:
+        limiter = SmartRateLimiter(RateLimitConfig(auto_wait=False))
+        assert limiter.acquire() is True
+
+    def test_waits_when_auto_wait_enabled(self) -> None:
+        limiter = SmartRateLimiter(RateLimitConfig(auto_wait=True))
+        limiter.record_rate_limit(retry_after=0.2)
+
+        start = time.monotonic()
+        assert limiter.acquire() is True
+        assert time.monotonic() - start >= 0.15
