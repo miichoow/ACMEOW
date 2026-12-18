@@ -666,8 +666,13 @@ class AcmeClient:
 
             # Check if order is still relevant
             status = OrderStatus(order_data.get("status", "invalid"))
-            if status in (OrderStatus.INVALID, OrderStatus.VALID):
-                # Order is terminal, delete it
+            # An invalid order is over. A valid one is over once its
+            # certificate was downloaded, which get_certificate records by
+            # clearing the saved order; until then it is kept so a run
+            # interrupted after finalization can still download it.
+            if status is OrderStatus.INVALID or (
+                status is OrderStatus.VALID and not order_data.get("certificate_url")
+            ):
                 self._clear_order()
                 return
 
