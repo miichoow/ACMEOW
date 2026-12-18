@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from acmeow.dns.base import DnsProvider, DnsRecord
 
@@ -136,6 +136,62 @@ class Route53DnsProvider(DnsProvider):
 
         logger.warning("Route53 change %s did not sync within %ds", change_id, max_wait)
 
+    @staticmethod
+    def _format_txt(value: str) -> str:
+        """Render a TXT value in Route53 presentation format."""
+        return f'"{value}"'
+
+    def _get_txt_rrset(self, zone_id: str, record_name: str) -> tuple[list[str], int | None]:
+        """Return the values and TTL of the TXT record set at ``record_name``.
+
+        Returns:
+            The raw (presentation format) values, empty if there is no such
+            record set, and its TTL (None if there is no such record set).
+        """
+        response = self._client.list_resource_record_sets(
+            HostedZoneId=zone_id,
+            StartRecordName=record_name,
+            StartRecordType="TXT",
+            MaxItems="1",
+        )
+        for rrset in response.get("ResourceRecordSets", []):
+            if rrset.get("Type") != "TXT":
+                continue
+            if rrset.get("Name", "").rstrip(".").lower() != record_name.rstrip(".").lower():
+                continue
+            values = [rr["Value"] for rr in rrset.get("ResourceRecords", [])]
+            return values, rrset.get("TTL")
+        return [], None
+
+    def _change_txt(
+        self,
+        zone_id: str,
+        action: Literal["UPSERT", "DELETE"],
+        record_name: str,
+        values: list[str],
+        ttl: int,
+        comment: str,
+    ) -> str:
+        """Submit one change to the TXT record set and return its change ID."""
+        response = self._client.change_resource_record_sets(
+            HostedZoneId=zone_id,
+            ChangeBatch={
+                "Comment": comment,
+                "Changes": [
+                    {
+                        "Action": action,
+                        "ResourceRecordSet": {
+                            "Name": record_name,
+                            "Type": "TXT",
+                            "TTL": ttl,
+                            "ResourceRecords": [{"Value": v} for v in values],
+                        },
+                    }
+                ],
+            },
+        )
+        return str(response.get("ChangeInfo", {}).get("Id", ""))
+
     def create_record(
         self,
         domain: str,
@@ -143,7 +199,13 @@ class Route53DnsProvider(DnsProvider):
         value: str,
         ttl: int = 300,
     ) -> DnsRecord:
-        """Create a DNS TXT record in Route53.
+        """Add a TXT value in Route53.
+
+        Route53 holds all values of a name in one record set, and ``UPSERT``
+        replaces that set. The new value is therefore added to the values
+        already present, so that several TXT records can coexist at one name:
+        an order for ``example.com`` and ``*.example.com`` needs two values at
+        ``_acme-challenge.example.com`` (RFC 8555 sections 7.1.3 and 8.4).
 
         Args:
             domain: The base domain.
@@ -161,25 +223,12 @@ class Route53DnsProvider(DnsProvider):
 
         logger.debug("Creating Route53 TXT record: %s = %s", name, value)
 
-        response = self._client.change_resource_record_sets(
-            HostedZoneId=zone_id,
-            ChangeBatch={
-                "Comment": f"ACME challenge for {domain}",
-                "Changes": [
-                    {
-                        "Action": "UPSERT",
-                        "ResourceRecordSet": {
-                            "Name": record_name,
-                            "Type": "TXT",
-                            "TTL": ttl,
-                            "ResourceRecords": [{"Value": f'"{value}"'}],
-                        },
-                    }
-                ],
-            },
+        existing, _ = self._get_txt_rrset(zone_id, record_name)
+        formatted = self._format_txt(value)
+        values = existing if formatted in existing else [*existing, formatted]
+        change_id = self._change_txt(
+            zone_id, "UPSERT", record_name, values, ttl, f"ACME challenge for {domain}"
         )
-
-        change_id = response.get("ChangeInfo", {}).get("Id", "")
         logger.info("Created Route53 TXT record: %s (change_id=%s)", name, change_id)
 
         if self._wait_for_change and change_id:
@@ -194,7 +243,10 @@ class Route53DnsProvider(DnsProvider):
         )
 
     def delete_record(self, domain: str, record: DnsRecord) -> None:
-        """Delete a DNS record from Route53.
+        """Remove a TXT value from Route53.
+
+        Only this record's value is removed: other values at the same name,
+        such as the second record of a domain plus wildcard order, are kept.
 
         Args:
             domain: The base domain.
@@ -207,25 +259,24 @@ class Route53DnsProvider(DnsProvider):
 
         logger.debug("Deleting Route53 TXT record: %s", record.name)
 
-        response = self._client.change_resource_record_sets(
-            HostedZoneId=zone_id,
-            ChangeBatch={
-                "Comment": f"ACME challenge cleanup for {domain}",
-                "Changes": [
-                    {
-                        "Action": "DELETE",
-                        "ResourceRecordSet": {
-                            "Name": record_name,
-                            "Type": "TXT",
-                            "TTL": record.ttl,
-                            "ResourceRecords": [{"Value": f'"{record.value}"'}],
-                        },
-                    }
-                ],
-            },
-        )
+        comment = f"ACME challenge cleanup for {domain}"
+        formatted = self._format_txt(record.value)
+        existing, existing_ttl = self._get_txt_rrset(zone_id, record_name)
+        remaining = [v for v in existing if v != formatted]
+        if formatted in existing and remaining:
+            change_id = self._change_txt(
+                zone_id, "UPSERT", record_name, remaining, existing_ttl or record.ttl, comment
+            )
+        elif formatted in existing:
+            change_id = self._change_txt(
+                zone_id, "DELETE", record_name, existing, existing_ttl or record.ttl, comment
+            )
+        else:
+            # Not found by the lookup: ask Route53 to delete exactly this value.
+            change_id = self._change_txt(
+                zone_id, "DELETE", record_name, [formatted], record.ttl, comment
+            )
 
-        change_id = response.get("ChangeInfo", {}).get("Id", "")
         logger.info("Deleted Route53 TXT record: %s (change_id=%s)", record.name, change_id)
 
     def list_records(

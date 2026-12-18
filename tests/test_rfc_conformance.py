@@ -1261,3 +1261,113 @@ class TestDnsPersistDraft04:
         }
         for domain, digest in vectors.items():
             assert compute_account_digest(domain, thumb, account) == f"sha-256/{digest}"
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 sections 7.1.3 and 8.4: a domain and its wildcard need two TXT
+# values at the same _acme-challenge name, and both are de-provisioned
+# --------------------------------------------------------------------------
+
+
+class _FakeRoute53:
+    """In-memory Route53 with its record-set semantics: UPSERT replaces the set."""
+
+    def __init__(self) -> None:
+        self.rrsets: dict[str, tuple[int, list[str]]] = {}
+
+    def get_hosted_zone(self, **kw: object) -> dict[str, object]:
+        return {"HostedZone": {"Name": "example.com."}}
+
+    def list_resource_record_sets(self, **kw: object) -> dict[str, object]:
+        name = str(kw["StartRecordName"])
+        if name not in self.rrsets:
+            return {"ResourceRecordSets": []}
+        ttl, values = self.rrsets[name]
+        rrset = {"Name": name, "Type": "TXT", "TTL": ttl,
+                 "ResourceRecords": [{"Value": v} for v in values]}
+        return {"ResourceRecordSets": [rrset]}
+
+    def change_resource_record_sets(self, **kw: dict[str, list[dict[str, object]]]) -> object:
+        change = kw["ChangeBatch"]["Changes"][0]
+        rrset = change["ResourceRecordSet"]
+        assert isinstance(rrset, dict)
+        name = rrset["Name"]
+        values = [rr["Value"] for rr in rrset["ResourceRecords"]]
+        if change["Action"] == "UPSERT":
+            self.rrsets[name] = (rrset["TTL"], values)
+        else:
+            assert self.rrsets.get(name, (None, None))[1] == values, "DELETE must match the set"
+            del self.rrsets[name]
+        return {"ChangeInfo": {"Id": "c1"}}
+
+
+@pytest.fixture()
+def fake_route53(monkeypatch: pytest.MonkeyPatch) -> _FakeRoute53:
+    import sys
+    import types
+
+    fake = _FakeRoute53()
+    module = types.ModuleType("boto3")
+    module.client = lambda *a, **k: fake  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "boto3", module)
+    return fake
+
+
+class _MemoryProvider:
+    """Provider that keeps every record, deleting by id (Cloudflare-like)."""
+
+    propagation_delay = 0
+
+    def __init__(self) -> None:
+        self.records: dict[str, tuple[str, str]] = {}
+
+    def create_record(self, domain: str, name: str, value: str, ttl: int = 300) -> object:
+        from acmeow.dns.base import DnsRecord
+
+        record_id = str(len(self.records) + 1)
+        self.records[record_id] = (name, value)
+        return DnsRecord(name, "TXT", value, ttl, id=record_id)
+
+    def delete_record(self, domain: str, record: object) -> None:
+        from acmeow.dns.base import DnsRecord
+
+        assert isinstance(record, DnsRecord) and record.id is not None
+        del self.records[record.id]
+
+    def get_zone_for_domain(self, domain: str) -> str:
+        return "example.com"
+
+
+class TestDomainAndWildcardRecords:
+    def test_provider_handler_cleans_up_both_records(self) -> None:
+        """RFC 8555 s8.4: every record provisioned is de-provisioned."""
+        from acmeow.dns.handler import DnsProviderHandler
+
+        provider = _MemoryProvider()
+        handler = DnsProviderHandler(provider)  # type: ignore[arg-type]
+        # Both authorizations carry identifier "example.com" (RFC 8555 s7.1.3).
+        handler.setup("example.com", "tok-wildcard", "tok-wildcard.thumb")
+        handler.setup("example.com", "tok-base", "tok-base.thumb")
+        assert len(provider.records) == 2
+        handler.cleanup("example.com", "tok-wildcard")
+        handler.cleanup("example.com", "tok-base")
+        assert provider.records == {}
+
+    def test_route53_keeps_both_values_at_one_name(self, fake_route53: _FakeRoute53) -> None:
+        """RFC 8555 s7.1.3: the second value must not replace the first."""
+        from acmeow.dns.handler import DnsProviderHandler
+        from acmeow.dns.route53 import Route53DnsProvider
+
+        handler = DnsProviderHandler(Route53DnsProvider(hosted_zone_id="Z1", wait_for_change=False))
+        handler.setup("example.com", "tokA", "tokA.thumb")
+        handler.setup("example.com", "tokB", "tokB.thumb")
+        _, values = fake_route53.rrsets["_acme-challenge.example.com."]
+        expected = {handler._compute_record_value(k) for k in ("tokA.thumb", "tokB.thumb")}
+        assert {v.strip('"') for v in values} == expected
+
+        handler.cleanup("example.com", "tokA")
+        _, values = fake_route53.rrsets["_acme-challenge.example.com."]
+        assert [v.strip('"') for v in values] == [handler._compute_record_value("tokB.thumb")]
+
+        handler.cleanup("example.com", "tokB")
+        assert fake_route53.rrsets == {}

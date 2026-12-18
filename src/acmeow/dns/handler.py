@@ -44,7 +44,10 @@ class DnsProviderHandler(ChallengeHandler):
     ) -> None:
         self._provider = provider
         self._ttl = ttl
-        self._records: dict[str, DnsRecord] = {}  # domain -> record
+        # Keyed by (domain, token): an order for example.com and *.example.com
+        # has two authorizations for the same domain, each with its own record
+        # (RFC 8555 sections 7.1.3 and 8.4), and both must be cleaned up.
+        self._records: dict[tuple[str, str], DnsRecord] = {}
 
     @property
     def propagation_delay(self) -> int:
@@ -88,7 +91,7 @@ class DnsProviderHandler(ChallengeHandler):
         )
 
         # Store record for cleanup
-        self._records[domain] = record
+        self._records[(domain, token)] = record
 
         logger.debug("Created DNS record: %s (id=%s)", record, record.id)
 
@@ -99,7 +102,7 @@ class DnsProviderHandler(ChallengeHandler):
             domain: The domain that was validated.
             token: The challenge token (not used).
         """
-        record = self._records.pop(domain, None)
+        record = self._records.pop((domain, token), None)
         if record is None:
             logger.warning("No record found for cleanup: %s", domain)
             return
