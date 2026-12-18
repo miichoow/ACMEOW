@@ -937,3 +937,21 @@ class TestAriNotCheckedAfterExpiry:
             renewed, _, _ = renew_if_needed(cert_path, tmp_path / "k.pem", None, MagicMock())
         check.assert_called_once()
         assert not renewed
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 6.1: User-Agent naming the ACME software, Accept-Language
+# --------------------------------------------------------------------------
+
+
+class TestRequestHeaders:
+    def test_user_agent_names_acmeow_and_http_client(self) -> None:
+        """RFC 8555 s6.1: name and version of the ACME software and the HTTP client."""
+        import re
+
+        ua = AcmeHttpClient()._session.headers["User-Agent"]
+        assert isinstance(ua, str)
+        assert re.match(r"acmeow/\S+ python-requests/\S+", ua), ua
+
+    def test_accept_language_is_sent(self) -> None:
+        assert AcmeHttpClient()._session.headers["Accept-Language"]

@@ -14,6 +14,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from importlib import metadata
 from typing import Any
 from urllib.parse import urljoin
 
@@ -28,6 +29,20 @@ from acmeow._internal.encoding import base64url_encode, base64url_encode_json
 from acmeow.exceptions import AcmeNetworkError, AcmeRateLimitError, AcmeServerError
 
 logger = logging.getLogger(__name__)
+
+
+def user_agent() -> str:
+    """User-Agent value naming this library and the HTTP client underneath.
+
+    RFC 8555 section 6.1: the header "SHOULD include the name and version of
+    the ACME software in addition to the name and version of the underlying
+    HTTP client software".
+    """
+    try:
+        version = metadata.version("acmeow")
+    except metadata.PackageNotFoundError:
+        version = "unknown"
+    return f"acmeow/{version} {requests.utils.default_user_agent()}"
 
 
 def _make_no_verify_ctx() -> ssl.SSLContext:
@@ -208,6 +223,9 @@ class AcmeHttpClient:
         retry_config: RetryConfig | None = None,
     ) -> None:
         self._session = requests.Session()
+        self._session.headers["User-Agent"] = user_agent()
+        # RFC 8555 section 6.1: lets the server localize error messages.
+        self._session.headers["Accept-Language"] = "en"
         if proxy_url:
             self._session.proxies = {
                 "http": proxy_url,
