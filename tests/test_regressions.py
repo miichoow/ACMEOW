@@ -175,6 +175,7 @@ class TestDnsVerifierNonUtf8Txt:
 
     @pytest.mark.parametrize("expected_present", [True, False])
     def test_binary_txt_record_is_ignored(self, expected_present: bool) -> None:
+        pytest.importorskip("dns.resolver")
         import dns.resolver
 
         from acmeow._internal.dns import DnsConfig, DnsVerifier
