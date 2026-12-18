@@ -449,13 +449,27 @@ def _check_value(tag: str, value: str) -> str:
 
 
 def _normalize_persist_until(persist_until: int | datetime) -> int:
-    """Coerce a persistUntil value to an integer UNIX timestamp."""
+    """Coerce a persistUntil value to an integer UNIX timestamp.
+
+    Draft section 4.1 item 5: the value is one or more ASCII digits, so it
+    cannot be negative, and it must not exceed 2^63 - 1; a CA treats any
+    other value as malformed, so such a record is refused here.
+
+    Raises:
+        DnsPersistError: If the timestamp is negative or too large.
+    """
     if isinstance(persist_until, datetime):
         moment = persist_until
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=timezone.utc)
-        return int(moment.timestamp())
-    return int(persist_until)
+        value = int(moment.timestamp())
+    else:
+        value = int(persist_until)
+    if not 0 <= value <= _MAX_PERSIST_UNTIL:
+        raise DnsPersistError(
+            f"persistUntil must be between 0 and {_MAX_PERSIST_UNTIL}: {value}"
+        )
+    return value
 
 
 class DnsPersistHandler(ABC):

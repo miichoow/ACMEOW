@@ -1246,6 +1246,22 @@ class TestDnsPersistDraft04:
         with pytest.raises(DnsPersistError, match="persistUntil"):
             parse_record_value(f"ca.example; accountdigest=sha-256/abc; persistUntil={value}")
 
+    @pytest.mark.parametrize(
+        "persist_until",
+        [-1, 2**63, datetime(1969, 12, 31, tzinfo=timezone.utc)],
+    )
+    def test_build_refuses_persist_until_outside_the_grammar(
+        self, persist_until: int | datetime
+    ) -> None:
+        """Draft s4.1 item 5: digits only and at most 2^63 - 1, else the CA rejects it."""
+        with pytest.raises(DnsPersistError, match="persistUntil"):
+            build_record_value("ca.example", "sha-256/abc", persist_until=persist_until)
+
+    @pytest.mark.parametrize("persist_until", [0, 2**63 - 1, 1924992000])
+    def test_build_accepts_persist_until_within_the_grammar(self, persist_until: int) -> None:
+        value = build_record_value("ca.example", "sha-256/abc", persist_until=persist_until)
+        assert parse_record_value(value).persist_until == persist_until
+
     def test_more_than_ten_issuer_domain_names_is_malformed(self) -> None:
         from acmeow.handlers.dns_persist import select_issuer_domain_name
 
