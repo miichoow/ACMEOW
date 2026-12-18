@@ -955,3 +955,26 @@ class TestRequestHeaders:
 
     def test_accept_language_is_sent(self) -> None:
         assert AcmeHttpClient()._session.headers["Accept-Language"]
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 6.1: HTTPS is REQUIRED
+# --------------------------------------------------------------------------
+
+
+class TestHttpsRequired:
+    @pytest.mark.parametrize(
+        "url", ["http://acme.test/dir", "ftp://acme.test/dir", "acme.test/dir", ""]
+    )
+    def test_non_https_directory_is_refused(self, url: str, tmp_path: Path) -> None:
+        with (
+            patch.object(AcmeClient, "_fetch_directory") as fetch,
+            pytest.raises(AcmeConfigurationError, match="https"),
+        ):
+            AcmeClient(url, None, tmp_path)
+        fetch.assert_not_called()
+
+    def test_https_directory_is_accepted(self, tmp_path: Path) -> None:
+        with patch.object(AcmeClient, "_fetch_directory"):
+            client = AcmeClient("HTTPS://acme.test/dir/", None, tmp_path)
+        assert client.server_url == "HTTPS://acme.test/dir"

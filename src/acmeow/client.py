@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -127,7 +128,7 @@ class AcmeClient:
     Let's Encrypt.
 
     Args:
-        server_url: ACME server directory URL.
+        server_url: ACME server directory URL. Must be ``https``.
         email: Account email address. ``None`` or an empty string registers the
             account without a contact (optional per RFC 8555 section 7.3).
         storage_path: Directory for storing account and certificate data.
@@ -155,7 +156,8 @@ class AcmeClient:
         >>> cert, key = client.get_certificate()  # doctest: +SKIP
 
     Raises:
-        AcmeConfigurationError: If configuration is invalid.
+        AcmeConfigurationError: If configuration is invalid, including a
+            ``server_url`` that is not ``https``.
         AcmeNetworkError: If server communication fails.
     """
 
@@ -170,6 +172,11 @@ class AcmeClient:
         retry_config: RetryConfig | None = None,
         order_ready_timeout: int = 30,
     ) -> None:
+        # RFC 8555 section 6.1: "Use of HTTPS is REQUIRED."
+        if urlsplit(server_url).scheme.lower() != "https":
+            raise AcmeConfigurationError(
+                f"ACME server URL must use https (RFC 8555 section 6.1): {server_url!r}"
+            )
         self._server_url = server_url.rstrip("/")
         self._email = email or None
         self._storage_path = Path(storage_path)
