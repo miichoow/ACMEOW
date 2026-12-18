@@ -68,6 +68,18 @@ logger = logging.getLogger(__name__)
 _CERT_ID_RE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 
 
+# RFC 8555 section 7.1.6: an authorization in one of these states can never
+# become valid again.
+_FINAL_FAILED_AUTHZ_STATUSES = frozenset(
+    {
+        AuthorizationStatus.INVALID,
+        AuthorizationStatus.DEACTIVATED,
+        AuthorizationStatus.EXPIRED,
+        AuthorizationStatus.REVOKED,
+    }
+)
+
+
 @dataclass
 class _PersistPlan:
     """A DNS-PERSIST-01 record to publish at one Validation Domain Name.
@@ -1182,9 +1194,12 @@ class AcmeClient:
                 data = response.json()
                 status = AuthorizationStatus(data.get("status", "pending"))
 
-                if status == AuthorizationStatus.INVALID:
+                if status in _FINAL_FAILED_AUTHZ_STATUSES:
+                    # RFC 8555 section 7.1.6: invalid, deactivated, expired and
+                    # revoked are all final, so polling can never reach "valid".
                     any_failed = True
                     failed_domain = auth.domain
+                    failed_error = f"Authorization is {status.value}"
                     # Try to get error details from challenge
                     for c in data.get("challenges", []):
                         if c.get("error"):

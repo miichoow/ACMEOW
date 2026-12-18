@@ -13,6 +13,7 @@ import pytest
 from cryptography import x509
 from cryptography.x509.oid import ExtensionOID
 
+from acmeow import AcmeClient
 from acmeow.handlers.tls_alpn import (
     FileTlsAlpnHandler,
     generate_tls_alpn_certificate,
@@ -170,3 +171,90 @@ class TestIpIdentifierCanonicalForm:
         from acmeow import Identifier
 
         assert Identifier.dns("Example.COM").value == "Example.COM"
+
+
+# --------------------------------------------------------------------------
+# RFC 8555 section 7.1.6: final authorization states
+# --------------------------------------------------------------------------
+
+
+def _client_with_authz(tmp_path: Path) -> AcmeClient:
+    from unittest.mock import MagicMock, patch
+
+    from acmeow import AcmeClient, Identifier
+    from acmeow.enums import OrderStatus
+    from acmeow.models.authorization import Authorization
+    from acmeow.models.order import Order
+
+    with patch.object(AcmeClient, "_fetch_directory"):
+        client = AcmeClient("https://acme.test/dir", "a@example.com", tmp_path)
+    client._account = MagicMock(uri="https://acme.test/acct/1")
+    auth = Authorization.from_dict(
+        {"identifier": {"type": "dns", "value": "x.example"}, "status": "pending"},
+        "https://acme.test/authz/1",
+    )
+    client._order = Order(
+        OrderStatus.PENDING,
+        "https://acme.test/order/1",
+        (Identifier.dns("x.example"),),
+        "https://acme.test/finalize",
+        authorizations=[auth],
+    )
+    return client
+
+
+class TestAuthorizationFinalStates:
+    @pytest.mark.parametrize("status", ["invalid", "deactivated", "expired", "revoked"])
+    def test_final_state_fails_fast(self, tmp_path: Path, status: str) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from acmeow import AcmeAuthorizationError
+
+        client = _client_with_authz(tmp_path)
+        response = MagicMock()
+        response.json.return_value = {
+            "identifier": {"type": "dns", "value": "x.example"},
+            "status": status,
+        }
+        client._http.post_as_get = MagicMock(return_value=response)
+        with (
+            patch("acmeow.client.time.sleep") as sleep,
+            pytest.raises(AcmeAuthorizationError, match="x.example"),
+        ):
+            client._poll_authorizations()
+        sleep.assert_not_called()
+        assert client._http.post_as_get.call_count == 1
+
+    def test_challenge_error_detail_is_still_reported(self, tmp_path: Path) -> None:
+        from unittest.mock import MagicMock
+
+        from acmeow import AcmeAuthorizationError
+
+        client = _client_with_authz(tmp_path)
+        response = MagicMock()
+        response.json.return_value = {
+            "identifier": {"type": "dns", "value": "x.example"},
+            "status": "invalid",
+            "challenges": [{"type": "http-01", "error": {"detail": "connection refused"}}],
+        }
+        client._http.post_as_get = MagicMock(return_value=response)
+        with pytest.raises(AcmeAuthorizationError, match="connection refused"):
+            client._poll_authorizations()
+
+    def test_pending_authorization_keeps_polling(self, tmp_path: Path) -> None:
+        from unittest.mock import MagicMock, patch
+
+        client = _client_with_authz(tmp_path)
+
+        def reply(status: str) -> MagicMock:
+            r = MagicMock()
+            r.json.return_value = {
+                "identifier": {"type": "dns", "value": "x.example"},
+                "status": status,
+            }
+            return r
+
+        client._http.post_as_get = MagicMock(side_effect=[reply("pending"), reply("valid")])
+        with patch("acmeow.client.time.sleep") as sleep:
+            client._poll_authorizations()
+        assert sleep.call_count == 1
