@@ -67,7 +67,7 @@ from acmeow.handlers.dns_persist import (
     select_issuer_domain_name,
     validation_domain_name,
 )
-from acmeow.models.account import Account
+from acmeow.models.account import Account, mailto_uri
 from acmeow.models.authorization import Authorization
 from acmeow.models.identifier import Identifier
 from acmeow.models.order import Order
@@ -1701,12 +1701,11 @@ class AcmeClient:
             raise AcmeConfigurationError("No email given and the account has no contact")
         # RFC 8555 section 7.3: a mailto contact MUST NOT carry hfields or more
         # than one addr-spec, so the address is checked as at registration.
-        if not Account._is_valid_email(email):
-            raise AcmeConfigurationError(f"Invalid email address: {email}")
+        contact = mailto_uri(email)
 
         logger.info("Updating account contact to: %s", email)
 
-        payload = {"contact": [f"mailto:{email}"]}
+        payload = {"contact": [contact]}
 
         response = self._http.post(
             self._account.uri,

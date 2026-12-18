@@ -9,7 +9,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -20,6 +20,7 @@ from acmeow._internal.crypto import (
     load_private_key,
     serialize_private_key,
 )
+from acmeow._internal.idn import to_a_labels
 from acmeow.enums import AccountStatus
 from acmeow.exceptions import AcmeAuthenticationError, AcmeConfigurationError
 
@@ -29,6 +30,33 @@ logger = logging.getLogger(__name__)
 # the "?name=value" part) nor more than one addr-spec. The address is therefore
 # a single local@domain with no separator, query, whitespace or display name.
 _EMAIL_RE = re.compile(r"[^@\s,;?<>\"()\[\]\\:%]+@[^@\s,;?<>\"()\[\]\\:%]+")
+
+# RFC 6068 section 2: characters of an addr-spec that may stay as they are in a
+# mailto URI. Everything else (non-ASCII, "/", "#", "&", ";", "=", ...) is
+# percent-encoded as UTF-8.
+_MAILTO_SAFE = "!$'*+-._~"
+
+
+def mailto_uri(email: str) -> str:
+    """Build the ``mailto`` contact URI of an address (RFC 6068 section 2).
+
+    The local part is percent-encoded (UTF-8 for non-ASCII characters) and an
+    internationalized domain is sent in its IDNA A-label form, so the result
+    is always an ASCII URI whose path is exactly the address.
+
+    Raises:
+        AcmeConfigurationError: If the address cannot go in a single
+            ``mailto`` contact.
+    """
+    if not Account._is_valid_email(email):
+        raise AcmeConfigurationError(f"Invalid email address: {email}")
+    local, _, domain = email.rpartition("@")
+    try:
+        domain = to_a_labels(domain)
+    except UnicodeError as e:
+        raise AcmeConfigurationError(f"Invalid email address: {email}") from e
+    return f"mailto:{quote(local, safe=_MAILTO_SAFE)}@{domain}"
+
 
 NO_CONTACT_NAME = "_no-contact"
 """Directory name used to store an account that has no contact."""
@@ -58,8 +86,8 @@ class Account:
         server_url: str,
     ) -> None:
         email = email or None
-        if email is not None and not self._is_valid_email(email):
-            raise AcmeConfigurationError(f"Invalid email address: {email}")
+        if email is not None:
+            mailto_uri(email)  # raises AcmeConfigurationError if unusable
 
         self._email = email
         # Storage name. "_no-contact" has no "@", so it cannot collide with an address.
@@ -148,7 +176,7 @@ class Account:
     @property
     def contact(self) -> str | None:
         """Contact URL for the account (mailto: format), or None if there is none."""
-        return f"mailto:{self._email}" if self._email is not None else None
+        return mailto_uri(self._email) if self._email is not None else None
 
     def create_key(self) -> None:
         """Generate a new account key.

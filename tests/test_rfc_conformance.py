@@ -1772,3 +1772,63 @@ class TestPreferredChainSelection:
     def test_match_is_case_insensitive_substring(self, tmp_path: Path) -> None:
         client = self._client(tmp_path)
         assert client._select_preferred_chain(self._response(), "alternate") == self.ALTERNATE
+
+
+# --------------------------------------------------------------------------
+# RFC 6068 section 2: the mailto contact is percent-encoded
+# --------------------------------------------------------------------------
+
+
+class TestMailtoEncoding:
+    @pytest.mark.parametrize(
+        ("email", "expected"),
+        [
+            ("admin@example.com", "mailto:admin@example.com"),
+            ("user+tag@example.com", "mailto:user+tag@example.com"),
+            ("user#tag@example.com", "mailto:user%23tag@example.com"),
+            ("dept/it@example.com", "mailto:dept%2Fit@example.com"),
+            ("a&b=c@example.com", "mailto:a%26b%3Dc@example.com"),
+            ("jérôme@example.com", "mailto:j%C3%A9r%C3%B4me@example.com"),
+            ("admin@bücher.example", "mailto:admin@xn--bcher-kva.example"),
+        ],
+    )
+    def test_contact_uri(self, email: str, expected: str) -> None:
+        from acmeow.models.account import mailto_uri
+
+        assert mailto_uri(email) == expected
+
+    @pytest.mark.parametrize("email", ["user#tag@example.com", "jérôme@example.com"])
+    def test_uri_has_no_fragment_and_is_ascii(self, email: str) -> None:
+        from urllib.parse import unquote, urlsplit
+
+        from acmeow.models.account import mailto_uri
+
+        uri = mailto_uri(email)
+        parts = urlsplit(uri)
+        assert uri.isascii()
+        assert parts.fragment == "" and parts.query == ""
+        assert unquote(parts.path).split("@")[0] == email.split("@")[0]
+
+    def test_account_contact_is_encoded(self, tmp_path: Path) -> None:
+        from acmeow.models.account import Account
+
+        account = Account("user#tag@example.com", tmp_path, "https://acme.test/dir")
+        assert account.contact == "mailto:user%23tag@example.com"
+
+    def test_registration_sends_the_encoded_contact(self, tmp_path: Path) -> None:
+        client = TestOptionalContact()._client(tmp_path, "user#tag@example.com")
+        client.create_account()
+        assert client._http.post.call_args.args[1]["contact"] == ["mailto:user%23tag@example.com"]
+
+    def test_update_account_sends_the_encoded_contact(self, tmp_path: Path) -> None:
+        client = TestOptionalContact()._client(tmp_path, "admin@example.com")
+        client.create_account()
+        client.update_account("dept/it@example.com")
+        assert client._http.post.call_args.args[1]["contact"] == ["mailto:dept%2Fit@example.com"]
+
+    def test_invalid_idn_domain_is_rejected(self) -> None:
+        from acmeow import AcmeConfigurationError
+        from acmeow.models.account import mailto_uri
+
+        with pytest.raises(AcmeConfigurationError, match="Invalid email"):
+            mailto_uri("admin@exa☃mple.example")
